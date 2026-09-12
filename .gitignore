@@ -1,0 +1,24 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local user data & profile
+.app_profile/
+*.log
+crash.log
+error.log
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec.bak
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# OS generated
+.DS_Store
+Thumbs.db

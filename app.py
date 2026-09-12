@@ -1,0 +1,152 @@
+
+import traceback
+
+def log_exc(msg=""):
+    try:
+        p = os.path.join(os.path.dirname(sys.executable if getattr(sys, 'frozen', False) else __file__), "crash.log")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"--- {time.ctime()} {msg} ---\n" + traceback.format_exc() + "\n\n")
+    except Exception:
+        pass
+
+import os
+import sys
+
+# Ensure bundled modules can be resolved
+if getattr(sys, 'frozen', False):
+    base_dir = sys._MEIPASS
+    if base_dir not in sys.path:
+        sys.path.insert(0, base_dir)
+
+import server
+import backend.downloader
+
+
+os.environ["PYTHONUTF8"] = "1"
+os.environ["PYTHONIOENCODING"] = "utf-8"
+
+import time
+import socket
+import urllib.request
+import subprocess
+import threading
+
+# Find a free local port
+def find_free_port() -> int:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+# Locate Chromium browser (Edge or Chrome) for native App Mode
+def find_browser_exe() -> str:
+    candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expanduser(r"~\AppData\Local\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expanduser(r"~\AppData\Local\Google\Chrome\Application\chrome.exe"),
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return ""
+
+def wait_for_server(port: int, timeout: float = 8.0) -> bool:
+    start_time = time.time()
+    url = f"http://127.0.0.1:{port}/"
+    while time.time() - start_time < timeout:
+        try:
+            with urllib.request.urlopen(url, timeout=0.5) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.15)
+    return False
+
+def run_flask(port: int):
+    try:
+        from server import app
+        import logging
+        log = logging.getLogger('werkzeug')
+        log.setLevel(logging.ERROR)
+        app.run(host='127.0.0.1', port=port, debug=False, use_reloader=False)
+    except Exception:
+        log_exc("run_flask failed")
+
+def main():
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    os.chdir(base_dir)
+
+    port = 54321
+    # Check if 54321 is free, else get random free port
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(('127.0.0.1', port))
+        s.close()
+    except Exception:
+        port = find_free_port()
+
+    # Start Flask in background thread
+    flask_thread = threading.Thread(target=run_flask, args=(port,), daemon=True)
+    flask_thread.start()
+
+    # Wait until server is up
+    if not wait_for_server(port):
+        print("Failed to start local Majra server.")
+        sys.exit(1)
+
+    browser_exe = find_browser_exe()
+
+    if getattr(sys, 'frozen', False):
+        exe_dir = os.path.dirname(sys.executable)
+    else:
+        exe_dir = base_dir
+    profile_dir = os.path.join(exe_dir, ".app_profile")
+    os.makedirs(profile_dir, exist_ok=True)
+    
+    # Remove locks to prevent Chromium from delegating to a zombie process
+    for lock_file in ['SingletonLock', 'SingletonCookie']:
+        lock_path = os.path.join(profile_dir, lock_file)
+        try:
+            if os.path.exists(lock_path):
+                os.remove(lock_path)
+        except Exception:
+            pass
+
+
+    if browser_exe:
+        # Launch dedicated Standalone Desktop App Window (No address bar, no tabs, no browser UI)
+        cmd = [
+            browser_exe,
+            f"--app=http://127.0.0.1:{port}",
+            f"--user-data-dir={profile_dir}",
+            "--window-size=1280,840",
+            "--window-position=80,40",
+            "--disable-features=Translate",
+            "--disable-extensions"
+        ]
+        proc = subprocess.Popen(cmd)
+        
+        # Instead of proc.wait(), monitor heartbeat
+        import server
+        while True:
+            time.sleep(2)
+            if time.time() - server.last_heartbeat > 30:
+                print("Heartbeat lost, shutting down.")
+                break
+
+    else:
+        # Fallback to default browser
+        import webbrowser
+        webbrowser.open(f"http://127.0.0.1:{port}")
+        while True:
+            time.sleep(1)
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        log_exc("main failed")
