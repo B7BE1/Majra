@@ -2074,6 +2074,16 @@ if (settings.autoCheckUpdate !== false) {
 
 /* ---------- المُشغّلات والنبض والتحديث الدوري ---------- */
 setInterval(pollProgress, 400);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    pollProgress();
+    fetch('/api/heartbeat', {method: 'POST'}).catch(()=>{});
+  }
+});
+window.addEventListener('focus', () => {
+  pollProgress();
+  fetch('/api/heartbeat', {method: 'POST'}).catch(()=>{});
+});
 setInterval(() => { fetch('/api/heartbeat', {method: 'POST'}).catch(()=>{}); }, 2000);
 pollProgress();
 

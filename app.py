@@ -1,4 +1,3 @@
-
 import traceback
 
 def log_exc(msg=""):
@@ -116,7 +115,6 @@ def main():
         except Exception:
             pass
 
-
     if browser_exe:
         # Launch dedicated Standalone Desktop App Window (No address bar, no tabs, no browser UI)
         cmd = [
@@ -125,25 +123,39 @@ def main():
             f"--user-data-dir={profile_dir}",
             "--window-size=1280,840",
             "--window-position=80,40",
-            "--disable-features=Translate",
-            "--disable-extensions"
+            "--disable-features=Translate,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--disable-extensions",
+            "--no-first-run"
         ]
         proc = subprocess.Popen(cmd)
-        
-        # Instead of proc.wait(), monitor heartbeat
-        import server
-        while True:
-            time.sleep(2)
-            if time.time() - server.last_heartbeat > 30:
-                print("Heartbeat lost, shutting down.")
-                break
+
+        # Monitor the actual window process: the server stays alive as long as the window is open
+        try:
+            proc.wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
 
     else:
         # Fallback to default browser
         import webbrowser
         webbrowser.open(f"http://127.0.0.1:{port}")
+        import server
         while True:
-            time.sleep(1)
+            time.sleep(5)
+            has_active = any(j.status in ('downloading', 'merging', 'queued', 'meta') for j in server.engine.jobs.values())
+            # In browser fallback mode, only timeout after 15 minutes of inactivity and when no downloads are running
+            if not has_active and (time.time() - server.last_heartbeat > 900):
+                print("Inactivity timeout in browser fallback mode, shutting down.")
+                break
 
 if __name__ == '__main__':
     try:
