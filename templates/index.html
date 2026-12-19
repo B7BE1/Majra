@@ -132,7 +132,7 @@ input,select{font:inherit;color:var(--text)}
 
 .layout{display:grid;grid-template-columns:minmax(0,1fr) 352px;gap:26px;align-items:start}
 
-.sec{margin-bottom:36px}
+.sec{margin-bottom:36px;scroll-margin-top:96px}
 
 .sec-head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
 
@@ -224,7 +224,7 @@ input,select{font:inherit;color:var(--text)}
 
 .real-tag i{width:7px;height:7px;border-radius:50%;background:var(--ok)}
 
-.card-x{position:absolute;top:14px;left:14px}
+.card-x{position:absolute;top:14px;left:14px;z-index:2}
 
 /* اسم الملف */
 
@@ -524,7 +524,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 
 .dfoot{display:flex;gap:10px;margin-top:6px}
 
-.dbtn{flex:1;border:1px solid var(--line);border-radius:9px;padding:11px;font-size:13px;color:var(--text2);transition:.16s;display:flex;align-items:center;justify-content:center;gap:8px}
+.dbtn{flex:1 1 0;min-width:0;min-height:48px;border:1px solid var(--line);border-radius:9px;padding:11px;font-size:13px;color:var(--text2);transition:background .16s,color .16s;display:flex;align-items:center;justify-content:center;gap:8px}
 
 .dbtn:hover{color:var(--text);border-color:var(--line2)}
 
@@ -695,7 +695,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 
         <strong>مَجْرَى</strong>
 
-        <span class="brand-tag">v2.4</span>
+        <span class="brand-tag">v2.5</span>
 
       </div>
 
@@ -739,7 +739,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 
           <button class="paste-btn" id="btnPaste"><svg class="ic s"><use href="#i-paste"/></svg>لصق</button>
 
-          <input id="urlInput" type="text" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
+          <input id="urlInput" type="text" spellcheck="false" placeholder="رابط YouTube / TikTok / Instagram" autocomplete="off">
 
           <button class="analyze" id="btnAnalyze"><svg class="ic s"><use href="#i-search"/></svg>تحليل</button>
 
@@ -773,7 +773,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 
               <span class="thdur num" id="vDur">0:00</span>
 
-              <a class="thov" id="vOpen" href="#" target="_blank" rel="noopener"><svg class="ic s"><use href="#i-play"/></svg>فتح في يوتيوب</a>
+              <a class="thov" id="vOpen" href="#" target="_blank" rel="noopener"><svg class="ic s"><use href="#i-play"/></svg>فتح في المنصة</a>
 
             </div>
 
@@ -1104,7 +1104,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 
           <span style="font-size:12.5px;color:var(--text2)">الإصدار الحالي</span>
 
-          <span class="brand-tag">v2.4</span>
+          <span class="brand-tag">v2.5</span>
 
         </div>
 
@@ -1112,13 +1112,13 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 
           <label style="font-size:11.5px;color:var(--text3);margin-bottom:4px;display:block">مستودع GitHub:</label>
 
-          <input class="tin" id="setRepo" placeholder="b7be/Majra" spellcheck="false" style="font-size:12px;padding:7px 10px;height:auto;border-radius:6px;width:100%">
+          <input class="tin" id="setRepo" placeholder="B7BE1/Majra" spellcheck="false" style="font-size:12px;padding:7px 10px;height:auto;border-radius:6px;width:100%">
 
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;padding-top:2px">
 
-          <span style="font-size:12px;color:var(--text2)">فحص التحديثات تلقائيًا عند التشغيل</span>
+          <span style="font-size:12px;color:var(--text2)">التحديث التلقائي عند توفر إصدار جديد</span>
 
           <span class="sw"><input type="checkbox" id="swAutoCheck"><i></i></span>
 
@@ -1199,7 +1199,7 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;bac
 
 /* ============================================================
 
-   مَجْرَى — استوديو تحميل يوتيوب (محاكاة محلية كاملة)
+   مَجْرَى — تنزيل الفيديو من YouTube وTikTok وInstagram
 
 ============================================================ */
 
@@ -1273,7 +1273,7 @@ const AUDIO_F=[
 
  {id:'opus160',res:'160k',label:'Opus',note:'أعلى جودة متاحة',ext:'opus',kbps:160},
 
- {id:'m4a128',res:'128k',label:'M4A · AAC',note:'المسار الأصلي من يوتيوب',ext:'m4a',kbps:128},
+ {id:'m4a128',res:'128k',label:'M4A · AAC',note:'صوت AAC متوافق',ext:'m4a',kbps:128},
 
  {id:'mp3320',res:'320k',label:'MP3',note:'توافق واسع مع كل الأجهزة',ext:'mp3',kbps:320},
 
@@ -1337,11 +1337,30 @@ function chime(){try{
 
 /* ---------- الإعدادات ---------- */
 
-const DEF={path:'~/Downloads/Majra',maxConcurrent:3,speedLimit:0,notify:'sound',desktop:false,githubRepo:'b7be/Majra',autoCheckUpdate:true};
+const DEF={path:'~/Downloads/Majra',maxConcurrent:3,speedLimit:0,notify:'sound',desktop:false,githubRepo:'B7BE1/Majra',autoCheckUpdate:true};
 
 let settings=Object.assign({},DEF,load('settings',{}));
 
-function saveSettings(){store('settings',settings)}
+let settingsSave = Promise.resolve();
+function saveSettings(){
+ store('settings',settings);
+ const payload={path:settings.path,maxConcurrent:settings.maxConcurrent,speedLimit:settings.speedLimit,githubRepo:(settings.githubRepo||DEF.githubRepo).trim(),autoUpdate:settings.autoCheckUpdate!==false};
+ settingsSave=settingsSave.catch(()=>{}).then(async()=>{
+  const res=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const data=await res.json();if(!res.ok)throw new Error(data.error||'تعذر حفظ الإعدادات');
+ }).catch(e=>toast('err','لم تُحفظ الإعدادات',e.message));
+ return settingsSave;
+}
+async function loadServerSettings(){
+ try{const res=await fetch('/api/settings');if(!res.ok)throw new Error('تعذر تحميل الإعدادات');
+ const srv=await res.json();Object.assign(settings,srv);
+ if('autoUpdate' in srv)settings.autoCheckUpdate=srv.autoUpdate!==false;
+ store('settings',settings);applySettingsUI();
+ }catch(e){toast('err','الإعدادات',e.message)}
+}
+function parseMediaUrl(text){
+ try{const u=new URL(text.trim());return /^https?:$/.test(u.protocol)&&['youtube.com','youtu.be','tiktok.com','instagram.com'].some(d=>u.hostname===d||u.hostname.endsWith('.'+d));}catch{return false}
+}
 
 function applySettingsUI(){
 
@@ -1355,7 +1374,7 @@ function applySettingsUI(){
 
  $('#swDesktop').checked=settings.desktop;
 
- if($('#setRepo'))$('#setRepo').value=settings.githubRepo||'b7be/Majra';
+ if($('#setRepo'))$('#setRepo').value=settings.githubRepo||'B7BE1/Majra';
 
  if($('#swAutoCheck'))$('#swAutoCheck').checked=settings.autoCheckUpdate!==false;
 
@@ -1405,7 +1424,7 @@ function closeDrawer(){drawer.classList.remove('open');backdrop.classList.remove
 
   if(!('Notification' in window)){e.target.checked=false;toast('err','غير مدعوم','متصفحك لا يدعم إشعارات سطح المكتب');return}
 
-  Notification.requestPermission().then(p=>{if(p==='granted'){settings.desktop=true;toast('ok','فُعّلت الإشعارات','ستصلك تنبيهات عند اكتمال التحميل')}else{e.target.checked=false;toast('warn','لم يُمنح الإذن','فعّلها من إعدادات المتصفح إن رغبت لاحقًا')}saveSettings()});
+  Notification.requestPermission().then(p=>{if(p==='granted'){settings.desktop=true;toast('ok','فُعّلت الإشعارات','ستصلك تنبيهات عند اكتمال التحميل')}else{settings.desktop=false;e.target.checked=false;toast('warn','لم يُمنح الإذن','فعّلها من إعدادات المتصفح إن رغبت لاحقًا')}saveSettings()});
 
  }else{settings.desktop=false;saveSettings()}
 
@@ -1413,7 +1432,7 @@ function closeDrawer(){drawer.classList.remove('open');backdrop.classList.remove
 
 if($('#setRepo')) {
   $('#setRepo').addEventListener('change', e => {
-    settings.githubRepo = e.target.value.trim() || 'b7be/Majra';
+    settings.githubRepo = e.target.value.trim() || 'B7BE1/Majra';
     saveSettings();
     toast('info', 'تم حفظ مستودع GitHub', settings.githubRepo);
   });
@@ -1429,7 +1448,7 @@ if($('#swAutoCheck')) {
 let updateData = null;
 
 async function checkUpdate(manual = false) {
-  const repo = (settings.githubRepo || 'b7be/Majra').trim();
+  const repo = (settings.githubRepo || 'B7BE1/Majra').trim();
   const msgEl = $('#updateCheckMsg');
   const txtBtn = $('#txtCheckUpdate');
 
@@ -1447,19 +1466,23 @@ async function checkUpdate(manual = false) {
     if (manual && txtBtn) txtBtn.textContent = 'التحقق من وجود تحديث الآن';
 
     if (!data.ok) {
-      if (msgEl) msgEl.innerHTML = `<span style="color:var(--warn)">${data.error || 'تعذر الفحص'}</span>`;
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--warn)">${esc(data.error || 'تعذر الفحص')}</span>`;
       if (manual) toast('warn', 'تحديثات GitHub', data.error || 'تعذر الاتصال بـ GitHub');
       return;
     }
 
     if (data.has_update) {
       updateData = data;
-      if (msgEl) msgEl.innerHTML = `<span style="color:var(--ok)">يتوفر تحديث جديد: ${data.latest_version}</span>`;
-      showUpdateModal(data);
-      toast('ok', `يتوفر تحديث جديد (${data.latest_version})`, 'انقر لتثبيت التحديث الآن');
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--ok)">يتوفر تحديث جديد: ${esc(data.latest_version)}</span>`;
+      if (data.install_supported !== false && settings.autoCheckUpdate !== false) {
+        toast('info', `يتوفر تحديث جديد (${data.latest_version})`, 'سيُنزَّل ويُثبَّت تلقائيًا خلال لحظات...');
+      } else {
+        showUpdateModal(data);
+        toast('ok', `يتوفر تحديث جديد (${data.latest_version})`, 'انقر لتثبيت التحديث الآن');
+      }
     } else {
       const msg = data.message || `أنت على أحدث إصدار بالفعل (${data.current_version})`;
-      if (msgEl) msgEl.innerHTML = `<span style="color:var(--ok)">${msg}</span>`;
+      if (msgEl) msgEl.innerHTML = `<span style="color:var(--ok)">${esc(msg)}</span>`;
       if (manual) toast('ok', 'أحدث إصدار', msg);
     }
   } catch (e) {
@@ -1469,13 +1492,36 @@ async function checkUpdate(manual = false) {
   }
 }
 
+/* مراقبة حالة التحديث التلقائي: الخادم يفحص GitHub ويثبّت الإصدارات الجديدة وحده */
+let updWatchStatus = 'idle', updWatchStarted = false, manualInstall = false;
+
+function watchAutoUpdate(){
+  if (updWatchStarted) return;
+  updWatchStarted = true;
+  setInterval(async () => {
+    if (document.visibilityState !== 'visible') return;
+    let s;
+    try { s = await (await fetch('/api/update/status')).json(); } catch (e) { return; }
+    const prev = updWatchStatus;
+    updWatchStatus = s.status || 'idle';
+    if (manualInstall) return; /* النافذة المفتوحة تعرض تقدم التثبيت بنفسها */
+    if (s.status === 'downloading' && prev !== 'downloading') {
+      toast('info', 'جارٍ التحديث التلقائي', `تنزيل الإصدار ${s.new_version || ''} من GitHub...`);
+    } else if (s.status === 'ready' && prev !== 'ready') {
+      toast('ok', 'اكتمل التحديث', 'سيُعاد تشغيل التطبيق بالنسخة الجديدة...');
+    } else if (s.status === 'error' && prev !== 'error') {
+      toast('err', 'فشل التحديث التلقائي', s.error || '');
+    }
+  }, 2500);
+}
+
 function showUpdateModal(data) {
   $('#updVer').textContent = data.latest_version;
   $('#updTitle').textContent = data.title || `تحديث جديد (${data.latest_version})`;
   $('#updNotes').textContent = data.notes || 'تحسينات وإصلاحات عامة في الأداء والسرعة.';
-  $('#btnGithubRelease').href = data.html_url || `https://github.com/${settings.githubRepo || 'b7be/Majra'}/releases`;
+  $('#btnGithubRelease').href = data.html_url || `https://github.com/${settings.githubRepo || 'B7BE1/Majra'}/releases`;
 
-  if (!data.download_url) {
+  if (!data.download_url || data.install_supported === false) {
     $('#btnApplyUpdate').style.display = 'none';
   } else {
     $('#btnApplyUpdate').style.display = 'flex';
@@ -1499,6 +1545,7 @@ if ($('#btnApplyUpdate')) {
   $('#btnApplyUpdate').onclick = async () => {
     if (!updateData || !updateData.download_url) return;
 
+    manualInstall = true;
     $('#btnApplyUpdate').disabled = true;
     $('#btnApplyUpdate').style.opacity = '0.6';
     $('#btnApplyUpdateText').textContent = 'جارٍ التحميل...';
@@ -1556,7 +1603,7 @@ if ($('#btnApplyUpdate')) {
 
 const btnClearHist=$('#btnClearHist');let armT=null;
 
-btnClearHist.onclick=()=>{
+btnClearHist.onclick=async()=>{
 
  if(!btnClearHist.classList.contains('arm')){btnClearHist.classList.add('arm');btnClearHist.querySelector('span').textContent='متأكد؟ اضغط مجددًا';
 
@@ -1564,7 +1611,7 @@ btnClearHist.onclick=()=>{
 
  clearTimeout(armT);btnClearHist.classList.remove('arm');btnClearHist.querySelector('span').textContent='مسح السجل';
 
- history.length=0;renderHistory();toast('info','مُسح السجل بالكامل','');
+ try{const res=await fetch('/api/history',{method:'DELETE'});if(!res.ok)throw new Error('تعذر مسح السجل');serverHistory=[];renderHistory(serverHistory);await pollProgress();toast('info','مُسح السجل بالكامل','لم تُحذف الملفات المحمّلة');}catch(e){toast('err','تعذر المسح',e.message)}
 
 };
 
@@ -1589,7 +1636,7 @@ function clearInputError(){inputErr.classList.remove('on');heroEl.classList.remo
 
 async function analyze(raw){
  if(analyzing)return;
- if(!raw||!raw.trim()){showInputError('يرجى إدخال رابط فيديو يوتيوب');return}
+ if(!raw||!raw.trim()){showInputError('يرجى إدخال رابط فيديو من يوتيوب أو تيك توك أو إنستغرام');return}
  clearInputError();analyzing=true;setAnalyze(true);
  try{
   const res=await fetch('/api/analyze',{
@@ -1626,7 +1673,7 @@ urlInput.addEventListener('paste',()=>setTimeout(()=>{if(urlInput.value.includes
 $('#btnPaste').onclick=async()=>{
  try{const t=await navigator.clipboard.readText();
   if(t&&t.includes('http')){urlInput.value=t.trim();analyze(t)}
-  else toast('warn','لا يوجد رابط في الحافظة','انسخ رابط يوتيوب ثم أعد المحاولة');
+  else toast('warn','لا يوجد رابط في الحافظة','انسخ رابط الفيديو ثم أعد المحاولة');
  }catch(e){toast('warn','تعذّر الوصول للحافظة','الصق الرابط يدويًا في الحقل — Ctrl+V')}
 };
 
@@ -1646,6 +1693,7 @@ function fillCard(){
  vIdline.textContent=`ID ${current.id}`;
  vReal.hidden=false;
  vOpen.href=current.url;
+ swThumb.checked=pick.thumb;swMeta.checked=pick.meta;subSel.value=pick.subs;
  swTrim.checked=pick.trim;
  trimBox.hidden=!pick.trim;
  trimFrom.value=fmtDur(0);trimTo.value=fmtDur(current.duration);
@@ -1656,7 +1704,7 @@ const audioSize=(a,d)=>(a?a.kbps:320)*1000/8*d;
 function effDur(){
  if(!pick.trim)return current.duration;
  const f=parseT(trimFrom.value),t=parseT(trimTo.value);
- if(isNaN(f)||isNaN(t)||t<=f||t>current.duration+1)return NaN;
+ if(!Number.isFinite(f)||!Number.isFinite(t)||f<0||t<=f||(current.duration>0&&t>current.duration+1))return NaN;
  return t-f;
 }
 
@@ -1671,7 +1719,7 @@ function renderOptions(){
     <span class="qres">${a.res}</span>
     <span class="qinfo">${a.label} · ${a.note}</span>
     <span class="qsize">≈ ${fmtBytes(audioSize(a,dur))}</span>
-    <span class="qbadges">${a.id==='mp3320'?'<span class="bdg hot">الأعلى جودة</span>':a.id==='m4a128'?'<span class="bdg">الأصلي</span>':''}</span>
+    <span class="qbadges">${a.id==='mp3320'?'<span class="bdg hot">توافق واسع</span>':a.id==='m4a128'?'<span class="bdg">الأصلي</span>':''}</span>
    </div>`}).join('')+`</div>`;
   containerRow.style.display='none';
  }else{
@@ -1772,6 +1820,7 @@ btnAdd.onclick=async()=>{
  btnAdd.disabled=true;
  btnAdd.innerHTML='<span class="spin"></span>جاري الإرسال…';
  try{
+  await settingsSave;
   const res=await fetch('/api/download',{
    method:'POST',
    headers:{'Content-Type':'application/json'},
@@ -1820,9 +1869,10 @@ function drawSpark(x,w,h,data,grid){
  if(data.length>1){x.lineTo(w-(data.length-1)*sx,h);x.lineTo(w,h);x.closePath();x.fillStyle=getVar('--accentDim');x.fill()}
 }
 
-let knownDoneIds=new Set();
+let knownDoneIds=new Set(),progressInitialized=false,polling=false,lastHistoryJSON='';
 
 async function pollProgress(){
+ if(polling)return;polling=true;
  try{
   const res=await fetch('/api/progress');
   if(!res.ok)return;
@@ -1831,12 +1881,14 @@ async function pollProgress(){
   serverHistory=data.history||[];
   const stats=data.stats||{};
 
+  if(!progressInitialized){serverHistory.forEach(h=>knownDoneIds.add(h.id));progressInitialized=true;}
   // Check for newly completed jobs to play sound / toast
   serverHistory.forEach(h=>{
    if(h.status==='done'&&!knownDoneIds.has(h.id)){
     knownDoneIds.add(h.id);
-    toast('ok','اكتمل التحميل وحُفظ الملف',h.filename);
+    if(settings.notify!=='silent')toast('ok','اكتمل التحميل وحُفظ الملف',h.filename);
     if(settings.notify==='sound')chime();
+    if(settings.notify!=='silent'&&settings.desktop&&'Notification' in window&&Notification.permission==='granted')new Notification('اكتمل التنزيل',{body:h.title});
    }
   });
 
@@ -1859,8 +1911,9 @@ async function pollProgress(){
   $('#hdrDot').classList.toggle('busy',(stats.active||0)>0);
   $('#hdrState').textContent=(stats.active||0)>0?`يعمل · ${stats.active}`:((stats.queued||0)>0?`منتظر · ${stats.queued}`:'جاهز');
 
-  renderHistory(serverHistory);
- }catch(e){console.error("POLL ERROR:", e)}
+  const historyJSON=JSON.stringify(serverHistory);
+  if(historyJSON!==lastHistoryJSON){lastHistoryJSON=historyJSON;renderHistory(serverHistory);}
+ }catch(e){console.error("POLL ERROR:", e)}finally{polling=false}
 }
 
 function renderJobs(jobs){
@@ -1885,7 +1938,7 @@ function renderJobs(jobs){
    row.dataset.id=j.id;
    row.innerHTML=`
    <div class="jhead">
-    <img class="jthumb" src="${j.thumb}" alt="" onerror="this.onerror=null;this.src=window.THUMB_FALLBACK">
+    <img class="jthumb" src="${esc(j.thumb)}" alt="" onerror="this.onerror=null;this.src=window.THUMB_FALLBACK">
     <div class="jinfo">
      <div class="jtitle">${esc(j.title)}</div>
      <div class="jmeta">${esc(j.filename)}</div>
@@ -1951,17 +2004,17 @@ function renderHistory(hist){
  histList.innerHTML=list.map(h=>{
   return`<div class="hrow" data-id="${esc(h.id)}">
    <span class="st ${h.status}"></span>
-   <img class="hthumb" src="${h.thumb}" alt="" onerror="this.onerror=null;this.src=window.THUMB_FALLBACK">
+   <img class="hthumb" src="${esc(h.thumb)}" alt="" onerror="this.onerror=null;this.src=window.THUMB_FALLBACK">
    <div class="hcol">
     <div class="htitle">${esc(h.title)}</div>
-    <div class="hmeta">${esc(h.filename)} · ${fmtBytes(h.downloaded||h.total||0)} · ${hhmm(h.ts)}</div>
+    <div class="hmeta">${esc(h.error||h.filename)} · ${fmtBytes(h.downloaded||h.total||0)} · ${hhmm(h.ts)}</div>
    </div>
    <div class="hact">
     ${h.status==='done'?`
       <button class="hbtn" data-act="play" title="تشغيل الملف">${ic('play')}</button>
       <button class="hbtn" data-act="folder" title="فتح مجلد الحفظ">${ic('folder')}</button>
     `:''}
-    <button class="hbtn" data-act="copy" title="نسخ رابط يوتيوب">${ic('copy')}</button>
+    <button class="hbtn" data-act="copy" title="نسخ رابط الفيديو">${ic('copy')}</button>
     <button class="hbtn" data-act="redo" title="إعادة التحميل">${ic('redo')}</button>
    </div>
   </div>`}).join('');
@@ -2033,19 +2086,19 @@ window.addEventListener('drop',e=>{
 
  const t=e.dataTransfer.getData('text/uri-list')||e.dataTransfer.getData('text/plain');
 
- if(t&&parseYouTubeUrl(t)){urlInput.value=t.trim();analyze(t)}
+ if(t&&parseMediaUrl(t)){urlInput.value=t.trim();analyze(t)}
 
- else toast('warn','هذا ليس رابط يوتيوب','أفلت رابطًا صالحًا كي نحلّله');
+ else toast('warn','الرابط غير مدعوم','أفلت رابطًا صالحًا كي نحلّله');
 
 });
 
 window.addEventListener('paste',e=>{
 
- if(e.target===urlInput||analyzing)return;
+ if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)||e.target.isContentEditable||analyzing)return;
 
  const t=(e.clipboardData&&e.clipboardData.getData('text')||'').trim();
 
- if(t&&parseYouTubeUrl(t)){urlInput.value=t;analyze(t);toast('info','تم التقاط الرابط من الحافظة','جارٍ التحليل…')}
+ if(t&&parseMediaUrl(t)){urlInput.value=t;analyze(t);toast('info','تم التقاط الرابط من الحافظة','جارٍ التحليل…')}
 
 });
 
@@ -2062,18 +2115,20 @@ document.addEventListener('keydown',e=>{
 /* ---------- التشغيل ---------- */
 
 applySettingsUI();
+loadServerSettings();
 
 urlInput.focus();
 
-toast('info','مَجْرَى جاهز','الصق رابط يوتيوب للبدء بالتحليل والتنزيل');
+toast('info','مَجْرَى جاهز','الصق رابط يوتيوب أو تيك توك أو إنستغرام للبدء بالتحليل والتنزيل');
 
-/* فحص التحديثات تلقائيًا عند بدء التشغيل */
+/* فحص التحديثات وبدء مراقبة التحديث التلقائي عند بدء التشغيل */
+watchAutoUpdate();
 if (settings.autoCheckUpdate !== false) {
   setTimeout(() => { checkUpdate(false); }, 3000);
 }
 
 /* ---------- المُشغّلات والنبض والتحديث الدوري ---------- */
-setInterval(pollProgress, 400);
+setInterval(pollProgress, 800);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     pollProgress();

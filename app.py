@@ -76,6 +76,10 @@ def run_flask(port: int):
         log_exc("run_flask failed")
 
 def main():
+    # Optional local server mode for automated checks and browser-based use.
+    if '--headless' in sys.argv:
+        run_flask(int(os.environ.get('MAJRA_PORT', '54321')))
+        return
     base_dir = os.path.dirname(os.path.abspath(__file__))
     os.chdir(base_dir)
 
@@ -97,13 +101,19 @@ def main():
         print("Failed to start local Majra server.")
         sys.exit(1)
 
+    # Background auto-updater: check GitHub for new releases and install them automatically
+    try:
+        server.start_auto_updater()
+    except Exception:
+        log_exc("start_auto_updater failed")
+
     browser_exe = find_browser_exe()
 
     if getattr(sys, 'frozen', False):
         exe_dir = os.path.dirname(sys.executable)
     else:
         exe_dir = base_dir
-    profile_dir = os.path.join(exe_dir, ".app_profile")
+    profile_dir = os.path.join(server.engine.state_dir, "app_profile")
     os.makedirs(profile_dir, exist_ok=True)
     
     # Remove locks to prevent Chromium from delegating to a zombie process
@@ -134,7 +144,11 @@ def main():
 
         # Monitor the actual window process: the server stays alive as long as the window is open
         try:
-            proc.wait()
+            while True:
+                time.sleep(2)
+                active = any(j.status in ('downloading', 'merging', 'queued', 'meta') for j in list(server.engine.jobs.values()))
+                if not active and time.time() - server.last_heartbeat > 120:
+                    break
         except KeyboardInterrupt:
             pass
         finally:
@@ -148,7 +162,6 @@ def main():
         # Fallback to default browser
         import webbrowser
         webbrowser.open(f"http://127.0.0.1:{port}")
-        import server
         while True:
             time.sleep(5)
             has_active = any(j.status in ('downloading', 'merging', 'queued', 'meta') for j in server.engine.jobs.values())

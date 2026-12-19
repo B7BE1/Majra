@@ -1,13 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 datas = [('templates', 'templates'), ('static', 'static')]
 binaries = []
-hiddenimports = []
-tmp_ret = collect_all('flask')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('yt_dlp')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+hiddenimports = ['yt_dlp_ejs', 'curl_cffi', 'mutagen', 'PIL']
+datas += collect_data_files('yt_dlp_ejs')
+binaries += collect_dynamic_libs('curl_cffi')
 
 
 a = Analysis(
@@ -19,7 +17,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['IPython', 'pytest', 'numpy', 'pandas', 'matplotlib', 'torch', 'tensorflow', 'PyQt5', 'PyQt6', 'PySide6', 'tkinter', 'clr', 'pythonnet'],
     noarchive=False,
     optimize=0,
 )

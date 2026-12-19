@@ -8,11 +8,15 @@ __pycache__/
 *.log
 crash.log
 error.log
+cookies.txt
 
 # PyInstaller build artifacts
 build/
 dist/
 *.spec.bak
+
+# Executable is published via GitHub Releases, not tracked in git
+/Majra.exe
 
 # Virtual environments
 venv/

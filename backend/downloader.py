@@ -1,4 +1,8 @@
 import os
+import sys
+import json
+import math
+from urllib.parse import urlsplit
 import re
 import time
 import shutil
@@ -22,8 +26,8 @@ class DownloadJob:
         self.a = opts.get('a', {})         # audio dict (id, ext, kbps, etc.)
         self.container = opts.get('container', 'mp4') # 'mp4', 'mkv', 'webm'
         self.subs = opts.get('subs', 'none') # 'none', 'ar-e', 'ar-s', 'en-s'
-        self.thumb_on = opts.get('thumb', True)
-        self.meta_on = opts.get('meta', True)
+        self.thumb_on = opts.get('thumbOn', True)
+        self.meta_on = opts.get('metaOn', True)
         self.trim = opts.get('trim', False)
         self.from_s = opts.get('from', 0)
         self.to_s = opts.get('to', 0)
@@ -85,18 +89,96 @@ class SilentLogger:
     def error(self, msg): pass
 
 class MajraEngine:
-    def __init__(self):
+    def __init__(self, state_dir=None, start_worker=True):
         self.jobs: Dict[str, DownloadJob] = {}
         self.job_queue: List[str] = []
         self.history: List[Dict[str, Any]] = []
         self.max_concurrent = 3
         self.speed_limit_mb = 0 # 0 = unlimited
+        self.auto_update = True
+        self.github_repo = 'B7BE1/Majra'
         self.default_output_dir = os.path.join(os.path.expanduser('~'), 'Downloads', 'Majra')
         os.makedirs(self.default_output_dir, exist_ok=True)
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self.state_dir = os.path.abspath(state_dir or os.environ.get('MAJRA_DATA_DIR') or os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'Majra'))
+        os.makedirs(self.state_dir, exist_ok=True)
+        try:
+            with open(os.path.join(self.state_dir, 'state.json'), encoding='utf-8') as stream:
+                state = json.load(stream)
+            self.history = state.get('history', [])[:500]
+            self.update_settings(state.get('settings', {}))
+        except (OSError, ValueError, TypeError):
+            pass
+        self._running = set()
         self._worker_thread = threading.Thread(target=self._queue_loop, daemon=True)
-        self._worker_thread.start()
+        if start_worker:
+            self._worker_thread.start()
+
+    @staticmethod
+    def validate_url(url):
+        if not isinstance(url, str):
+            raise ValueError('الرابط غير صالح')
+        url = url.strip()
+        parts = urlsplit(url)
+        host = (parts.hostname or '').lower()
+        domains = ('youtube.com', 'youtu.be', 'tiktok.com', 'instagram.com')
+        if parts.scheme not in ('http', 'https') or parts.username or parts.password or parts.port not in (None, 80, 443) or not any(host == d or host.endswith('.' + d) for d in domains):
+            raise ValueError('أدخل رابط يوتيوب أو تيك توك أو إنستغرام صالحًا')
+        return url
+
+    def _save_state(self):
+        with self._lock:
+            os.makedirs(self.state_dir, exist_ok=True)
+            target = os.path.join(self.state_dir, 'state.json')
+            with open(target + '.tmp', 'w', encoding='utf-8') as stream:
+                json.dump({'settings': self.settings(), 'history': self.history[:500]}, stream, ensure_ascii=False)
+            os.replace(target + '.tmp', target)
+
+    def settings(self):
+        return {
+            'path': self.default_output_dir,
+            'maxConcurrent': self.max_concurrent,
+            'speedLimit': self.speed_limit_mb,
+            'autoUpdate': self.auto_update,
+            'githubRepo': self.github_repo,
+        }
+
+    def update_settings(self, data):
+        path = os.path.abspath(os.path.expanduser(str(data.get('path') or self.default_output_dir)))
+        concurrent = int(data.get('maxConcurrent', self.max_concurrent))
+        speed = float(data.get('speedLimit', self.speed_limit_mb))
+        if not 1 <= concurrent <= 6 or not math.isfinite(speed) or speed < 0:
+            raise ValueError('إعدادات عدد التحميلات أو السرعة غير صالحة')
+        auto_update = self.auto_update
+        if 'autoUpdate' in data:
+            if not isinstance(data['autoUpdate'], bool):
+                raise ValueError('إعداد التحديث التلقائي غير صالح')
+            auto_update = data['autoUpdate']
+        github_repo = self.github_repo
+        if 'githubRepo' in data:
+            repo = str(data['githubRepo'] or '').strip()
+            if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo):
+                raise ValueError('صيغة مستودع GitHub غير صحيحة. يجب أن تكون username/repo')
+            github_repo = repo
+        os.makedirs(path, exist_ok=True)
+        with self._lock:
+            self.default_output_dir, self.max_concurrent, self.speed_limit_mb = path, concurrent, speed
+            self.auto_update, self.github_repo = auto_update, github_repo
+            self._save_state()
+
+    def clear_history(self):
+        with self._lock:
+            self.history.clear()
+            self.jobs = {k: v for k, v in self.jobs.items() if v.status in ('queued', 'meta', 'downloading', 'merging')}
+            self._save_state()
+
+    def _record(self, job):
+        with self._lock:
+            self.history = [h for h in self.history if h.get('id') != job.id]
+            self.history.insert(0, job.to_dict())
+            self.history = self.history[:500]
+            self._save_state()
 
     @staticmethod
     def _base_ydl_opts() -> Dict[str, Any]:
@@ -105,6 +187,9 @@ class MajraEngine:
             'no_warnings': True,
             'logger': SilentLogger(),
             'encoding': 'utf-8',
+            'noplaylist': True,
+            'socket_timeout': 25,
+            'retries': 3,
         }
         # Locate node.exe explicitly to solve YouTube bot check challenges
         node_candidates = [
@@ -121,7 +206,7 @@ class MajraEngine:
 
         # Check for cookies.txt in project root or current working dir
         candidates_cookies = [
-            'cookies.txt',
+            os.path.join(os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else os.path.dirname(os.path.dirname(__file__)), 'cookies.txt'),
             os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'cookies.txt')
         ]
         for cpath in candidates_cookies:
@@ -135,6 +220,7 @@ class MajraEngine:
         """
         Extracts video metadata and real available qualities from YouTube.
         """
+        url = self.validate_url(url)
         ydl_opts = self._base_ydl_opts()
         ydl_opts.update({
             'skip_download': True,
@@ -145,11 +231,11 @@ class MajraEngine:
             if not info:
                 raise ValueError("لم نتمكن من جلب معلومات هذا الرابط")
 
-            # Check if playlist
-            if 'entries' in info and info.get('_type') == 'playlist':
-                first_entry = next((e for e in info['entries'] if e), None)
-                if first_entry:
-                    info = ydl.extract_info(first_entry.get('url') or f"https://www.youtube.com/watch?v={first_entry.get('id')}", download=False)
+            if 'entries' in info:
+                raise ValueError('هذا الرابط يحتوي عدة عناصر. استخدم رابط فيديو أو ريل واحد؛ الألبومات وقوائم التشغيل غير مدعومة حاليًا.')
+            if info.get('is_live'):
+                raise ValueError('البث المباشر غير مدعوم؛ انتظر انتهاء البث.')
+            platform = 'TikTok' if 'tiktok' in urlsplit(url).netloc.lower() else ('Instagram' if 'instagram' in urlsplit(url).netloc.lower() else 'YouTube')
 
             video_id = info.get('id', '')
             title = info.get('title', 'Unknown Title')
@@ -178,7 +264,7 @@ class MajraEngine:
 
             # Best thumbnail
             thumbs = info.get('thumbnails', [])
-            thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+            thumb_url = info.get('thumbnail') or ''
             if thumbs:
                 sorted_thumbs = sorted(thumbs, key=lambda t: t.get('width', 0) or 0, reverse=True)
                 thumb_url = sorted_thumbs[0].get('url', thumb_url)
@@ -199,7 +285,7 @@ class MajraEngine:
                 formats = valid_by_h[h]
                 best_f = sorted(formats, key=lambda x: (x.get('fps') or 0, x.get('tbr') or 0), reverse=True)[0]
                 fps = int(round(best_f.get('fps') or 30))
-                codec_raw = best_f.get('vcodec', '')
+                codec_raw = best_f.get('vcodec') or ''
                 codec = 'AV1' if 'av01' in codec_raw else ('VP9' if 'vp9' in codec_raw else 'H.264')
                 
                 # Name mapping
@@ -238,7 +324,7 @@ class MajraEngine:
                     mbps = 20.0 if h >= 2160 else (8.0 if h >= 1080 else (2.5 if h >= 720 else 1.0))
 
                 available_video_q.append({
-                    'id': qid,
+                    'id': f'{h}p{fps}',
                     'res': h,
                     'label': f'{h}p',
                     'name': name,
@@ -251,20 +337,14 @@ class MajraEngine:
                 })
 
             if not available_video_q:
-                available_video_q.append({
-                    'id': '1080p',
-                    'res': 1080,
-                    'label': '1080p',
-                    'name': 'Full HD',
-                    'fps': 30,
-                    'codec': 'H.264',
-                    'mbps': 4.0,
-                    'compat': True
-                })
+                if not raw_formats and not info.get('url'):
+                    raise ValueError('لم يتم العثور على فيديو قابل للتنزيل في الرابط')
+                available_video_q.append({'id': 'best', 'res': 0, 'label': 'أفضل جودة', 'name': 'الدقة غير معلنة', 'fps': 0, 'codec': 'المصدر', 'mbps': 0})
 
             return {
                 'id': video_id,
-                'url': f"https://www.youtube.com/watch?v={video_id}",
+                'url': self.validate_url(info.get('webpage_url') or url),
+                'platform': platform,
                 'kind': 'video',
                 'title': title,
                 'channel': channel,
@@ -277,12 +357,28 @@ class MajraEngine:
             }
 
     def add_job(self, opts: Dict[str, Any]) -> DownloadJob:
+        opts = dict(opts)
+        opts['url'] = self.validate_url(opts.get('url', ''))
+        if opts.get('mode', 'av') not in ('a', 'av', 'v') or opts.get('container', 'mp4') not in ('mp4', 'mkv', 'webm'):
+            raise ValueError('صيغة التنزيل غير صالحة')
+        if not isinstance(opts.get('q', {}), dict) or not isinstance(opts.get('a', {}), dict):
+            raise ValueError('خيارات الجودة غير صالحة')
+        res = float(opts.get('q', {}).get('res') or 0)
+        if not math.isfinite(res) or res < 0 or res > 16384:
+            raise ValueError('الدقة غير صالحة')
+        if opts.get('trim'):
+            start, end = float(opts.get('from') or 0), float(opts.get('to') or 0)
+            if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start or (opts.get('duration') and end > float(opts['duration']) + 1):
+                raise ValueError('أوقات القص غير صالحة')
+            opts['from'], opts['to'] = start, end
+        if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+            raise ValueError('يلزم تثبيت FFmpeg و ffprobe وإضافتهما إلى PATH ثم إعادة تشغيل التطبيق')
         with self._lock:
             import uuid
             job_id = f"j-{int(time.time())}-{uuid.uuid4().hex[:6]}"
             
             # Ensure output dir exists
-            output_dir = opts.get('output_dir') or self.default_output_dir
+            output_dir = os.path.abspath(os.path.expanduser(opts.get('output_dir') or self.default_output_dir))
             opts['output_dir'] = output_dir
             os.makedirs(output_dir, exist_ok=True)
 
@@ -293,24 +389,25 @@ class MajraEngine:
 
     def cancel_job(self, job_id: str):
         with self._lock:
-            if job_id in self.jobs:
+            if job_id in self.jobs and self.jobs[job_id].status in ('queued', 'meta', 'downloading', 'merging'):
                 job = self.jobs[job_id]
                 job.cancel_event.set()
                 job.status = 'cancelled'
                 job.stage_text = 'أُلغي التحميل'
                 if job_id in self.job_queue:
                     self.job_queue.remove(job_id)
-                self.history.insert(0, job.to_dict())
+                self._record(job)
 
     def _queue_loop(self):
         while True:
             time.sleep(0.4)
             with self._lock:
-                active_count = sum(1 for j in self.jobs.values() if j.status in ('meta', 'downloading', 'merging'))
+                active_count = len(self._running)
                 if active_count < self.max_concurrent and self.job_queue:
                     next_id = self.job_queue.pop(0)
                     job = self.jobs.get(next_id)
                     if job and job.status == 'queued':
+                        self._running.add(job.id)
                         job.status = 'meta'
                         job.stage_text = 'جلب معلومات الفيديو…'
                         t = threading.Thread(target=self._execute_job, args=(job,), daemon=True)
@@ -318,6 +415,8 @@ class MajraEngine:
 
     def _execute_job(self, job: DownloadJob):
         try:
+            if job.cancel_event.is_set():
+                return
             job.status = 'downloading'
             job.stage_text = 'بدء التحميل…'
 
@@ -328,6 +427,7 @@ class MajraEngine:
 
                 status = d.get('status')
                 if status == 'downloading':
+                    job.status = 'downloading'
                     downloaded = d.get('downloaded_bytes') or 0
                     total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
                     job.downloaded_bytes = downloaded
@@ -357,7 +457,7 @@ class MajraEngine:
                 clean_name = '%(title).150B.%(ext)s'
             else:
                 base_name, _ = os.path.splitext(clean_name)
-                clean_name = f"{base_name}.%(ext)s"
+                clean_name = f"{base_name.replace('%', '%%')}.%(ext)s"
 
             outtmpl = os.path.join(job.output_dir, clean_name)
             ydl_opts.update({
@@ -366,6 +466,8 @@ class MajraEngine:
                 'restrictfilenames': False,
                 'progress_hooks': [ydl_hook],
                 'continuedl': True,
+                'overwrites': False,
+                'postprocessor_hooks': [lambda d: ydl_hook({'status': 'processing'})],
             })
 
             # Speed limit
@@ -384,7 +486,7 @@ class MajraEngine:
                     {
                         'key': 'FFmpegExtractAudio',
                         'preferredcodec': codec,
-                        'preferredquality': str(job.a.get('kbps', 320)),
+                        'preferredquality': str(min(int(job.a.get('kbps') or 160), 256) if codec == 'opus' else int(job.a.get('kbps') or 320)),
                     }
                 ]
                 if job.meta_on:
@@ -397,17 +499,18 @@ class MajraEngine:
 
             else:
                 # Video (av or v)
-                res = job.q.get('res') or 1080
+                res = int(job.q.get('res') or 16384)
                 target_container = job.container if job.container in ['mp4', 'mkv', 'webm'] else 'mp4'
 
                 if job.mode == 'v':
-                    ydl_opts['format'] = f"bestvideo[height<={res}]/best[height<={res}]"
+                    ydl_opts['format'] = f"bestvideo[height<=?{res}]/best[height<=?{res}]"
                 else:
-                    ydl_opts['format'] = f"bestvideo[height<={res}]+bestaudio/best[height<={res}]/best"
+                    ydl_opts['format'] = f"bestvideo[height<=?{res}]+bestaudio/best[height<=?{res}]"
                 
-                ydl_opts['merge_output_format'] = target_container
+                # Merge into a permissive container before WebM transcoding.
+                ydl_opts['merge_output_format'] = 'mkv' if target_container == 'webm' else target_container
 
-                postprocessors = []
+                postprocessors = [{'key': 'FFmpegVideoConvertor', 'preferedformat': target_container}] if target_container == 'webm' else [{'key': 'FFmpegVideoRemuxer', 'preferedformat': target_container}]
                 if job.meta_on:
                     postprocessors.append({'key': 'FFmpegMetadata', 'add_metadata': True})
                 if job.thumb_on and target_container in ['mp4', 'mkv']:
@@ -418,7 +521,10 @@ class MajraEngine:
                 if job.subs != 'none':
                     lang = 'ar' if 'ar' in job.subs else 'en'
                     ydl_opts['writesubtitles'] = True
-                    ydl_opts['subtitleslangs'] = [lang]
+                    ydl_opts['writeautomaticsub'] = True
+                    ydl_opts['subtitlesformat'] = 'srt/best'
+                    postprocessors.append({'key': 'FFmpegSubtitlesConvertor', 'format': 'srt'})
+                    ydl_opts['subtitleslangs'] = [lang + '.*']
                     if job.subs == 'ar-e':
                         postprocessors.append({'key': 'FFmpegEmbedSubtitle'})
 
@@ -427,8 +533,10 @@ class MajraEngine:
             # Execute yt-dlp
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(job.url, download=True)
-                final_path = ""
-                if info and 'requested_downloads' in info and info['requested_downloads']:
+                if job.cancel_event.is_set():
+                    return
+                final_path = (info or {}).get('filepath') or ''
+                if not final_path and info and 'requested_downloads' in info and info['requested_downloads']:
                     final_path = info['requested_downloads'][0].get('filepath') or ""
                 if not final_path or not os.path.exists(final_path):
                     prep = ydl.prepare_filename(info)
@@ -440,11 +548,21 @@ class MajraEngine:
                     elif os.path.exists(prep):
                         final_path = prep
 
+                if not final_path or not os.path.isfile(final_path):
+                    raise RuntimeError('لم يتم العثور على الملف النهائي بعد التنزيل')
+                if job.mode == 'v':
+                    base, ext = os.path.splitext(final_path)
+                    silent = base + '.silent' + ext
+                    self._run_ffmpeg(['-i', final_path, '-map', '0:v:0', '-c:v', 'copy', '-an', silent], job)
+                    os.replace(silent, final_path)
                 # Check if trimming was requested
                 if job.trim and final_path and os.path.exists(final_path):
                     job.stage_text = 'قص المقطع المحدد (FFmpeg)…'
-                    final_path = self._apply_trim(final_path, job.from_s, job.to_s)
+                    final_path = self._apply_trim(final_path, job.from_s, job.to_s, job)
 
+                if job.cancel_event.is_set():
+                    return
+                job.filename = os.path.basename(final_path)
                 job.final_filepath = final_path
                 job.status = 'done'
                 job.stage_text = 'اكتمل التحميل'
@@ -456,7 +574,7 @@ class MajraEngine:
 
                 # Add to history
                 with self._lock:
-                    self.history.insert(0, job.to_dict())
+                    self._record(job)
 
         except Exception as e:
             if not job.cancel_event.is_set():
@@ -464,32 +582,37 @@ class MajraEngine:
                 job.error_msg = str(e)
                 job.stage_text = f"خطأ: {str(e)[:50]}"
                 with self._lock:
-                    self.history.insert(0, job.to_dict())
+                    self._record(job)
 
-    def _apply_trim(self, filepath: str, from_s: int, to_s: int) -> str:
-        """Trims the media file using FFmpeg fast stream copy"""
+        finally:
+            with self._lock:
+                self._running.discard(job.id)
+
+    def _run_ffmpeg(self, args, job=None):
+        import tempfile
+        with tempfile.TemporaryFile() as errors:
+            proc = subprocess.Popen([shutil.which('ffmpeg') or 'ffmpeg', '-nostdin', '-y', *args], stdout=subprocess.DEVNULL, stderr=errors, creationflags=0x08000000 if os.name == 'nt' else 0)
+            while proc.poll() is None:
+                if job and job.cancel_event.wait(0.1):
+                    proc.terminate()
+                    proc.wait()
+                    raise RuntimeError('تم إلغاء المعالجة')
+                if not job:
+                    time.sleep(0.1)
+            if proc.returncode:
+                errors.seek(0)
+                raise RuntimeError('فشلت معالجة FFmpeg: ' + errors.read().decode('utf-8', errors='replace')[-1500:])
+
+    def _apply_trim(self, filepath, from_s, to_s, job=None):
+        if from_s < 0 or to_s <= from_s:
+            raise ValueError('أوقات القص غير صالحة')
+        base, ext = os.path.splitext(filepath)
+        trimmed = base + '.trimmed' + ext
         try:
-            dur = to_s - from_s
-            if dur <= 0:
-                return filepath
-            base, ext = os.path.splitext(filepath)
-            trimmed_path = f"{base}_trimmed{ext}"
-            cmd = [
-                'ffmpeg', '-y',
-                '-ss', str(from_s),
-                '-i', filepath,
-                '-t', str(dur),
-                '-c', 'copy',
-                trimmed_path
-            ]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            if os.path.exists(trimmed_path):
-                try:
-                    os.remove(filepath)
-                    os.rename(trimmed_path, filepath)
-                    return filepath
-                except Exception:
-                    return trimmed_path
-        except Exception:
-            pass
-        return filepath
+            # Re-encode to honor exact boundaries rather than keyframe-only cuts.
+            self._run_ffmpeg(['-i', filepath, '-ss', str(from_s), '-t', str(to_s - from_s), trimmed], job)
+            os.replace(trimmed, filepath)
+            return filepath
+        finally:
+            if os.path.exists(trimmed):
+                os.remove(trimmed)
