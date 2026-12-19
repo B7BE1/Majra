@@ -1,5 +1,7 @@
 # مَجْرَى (Majra) ⚡
 
+![Majra](assets/banner.png)
+
 > **تنزيل فيديوهات YouTube وTikTok وInstagram بواجهة عربية على Windows.**
 
 ![Version](https://img.shields.io/badge/version-2.5.0-crimson.svg)
