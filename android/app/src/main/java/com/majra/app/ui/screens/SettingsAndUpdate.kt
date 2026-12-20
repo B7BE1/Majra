@@ -60,6 +60,7 @@ import com.majra.app.BuildConfig
 import com.majra.app.data.AppSettings
 import com.majra.app.data.NotifyMode
 import com.majra.app.data.UpdateInfo
+import com.majra.app.ui.components.CelledProgressBar
 import com.majra.app.ui.components.LtrText
 import com.majra.app.ui.components.MajraChip
 import com.majra.app.ui.components.MajraIconButton
@@ -456,13 +457,16 @@ private fun SettingsField(
 @Composable
 fun UpdateReleaseDialog(
     info: UpdateInfo,
+    downloading: Boolean = false,
+    downloadProgress: Float = 0f,
+    onInstallClick: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val p = MajraTheme.palette
     val context = LocalContext.current
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!downloading) onDismiss() },
         containerColor = p.surface,
         title = {
             Row(
@@ -485,24 +489,41 @@ fun UpdateReleaseDialog(
             }
         },
         text = {
-            Text(
-                text = info.notes.ifEmpty { "تحسينات وإصلاحات عامة في الأداء والسرعة." },
-                color = p.text2,
-                fontSize = 12.5.sp,
-                lineHeight = 20.sp
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = info.notes.ifEmpty { "تحسينات وإصلاحات عامة في الأداء والسرعة." },
+                    color = p.text2,
+                    fontSize = 12.5.sp,
+                    lineHeight = 20.sp
+                )
+                if (downloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("جارٍ تنزيل التحديث…", color = p.text, fontSize = 12.sp)
+                            LtrText(text = "${downloadProgress.toInt()}%", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        CelledProgressBar(percent = downloadProgress, indeterminate = downloadProgress <= 0f)
+                    }
+                }
+            }
         },
         confirmButton = {
-            val targetUrl = info.apkDownloadUrl ?: info.htmlUrl
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(p.accent)
-                    .clickable {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                    .background(if (downloading) p.accent.copy(alpha = 0.55f) else p.accent)
+                    .clickable(enabled = !downloading) {
+                        if (info.apkDownloadUrl != null) {
+                            onInstallClick()
+                        } else {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.htmlUrl)))
+                            }
+                            onDismiss()
                         }
-                        onDismiss()
                     }
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -515,7 +536,11 @@ fun UpdateReleaseDialog(
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    if (info.apkDownloadUrl != null) "تنزيل APK" else "فتح الإصدار",
+                    when {
+                        downloading -> "جارٍ التنزيل…"
+                        info.apkDownloadUrl != null -> "تنزيل وتثبيت التحديث"
+                        else -> "فتح الإصدار"
+                    },
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
@@ -523,14 +548,16 @@ fun UpdateReleaseDialog(
             }
         },
         dismissButton = {
-            Text(
-                text = "لاحقًا",
-                color = p.text2,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .clickable(onClick = onDismiss)
-                    .padding(horizontal = 12.dp, vertical = 9.dp)
-            )
+            if (!downloading) {
+                Text(
+                    text = "لاحقًا",
+                    color = p.text2,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                )
+            }
         }
     )
 }

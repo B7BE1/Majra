@@ -33,7 +33,7 @@ class SettingsRepository(private val context: Context) {
             notifyMode = NotifyMode.entries.firstOrNull { it.id == prefs[Keys.NOTIFY_MODE] }
                 ?: NotifyMode.SOUND,
             systemNotifications = prefs[Keys.SYSTEM_NOTIFICATIONS] ?: true,
-            githubRepo = prefs[Keys.GITHUB_REPO] ?: "B7BE1/Majra",
+            githubRepo = prefs[Keys.GITHUB_REPO] ?: "m7kor/Majra",
             autoCheckUpdate = prefs[Keys.AUTO_CHECK_UPDATE] ?: true,
             useAria2c = prefs[Keys.USE_ARIA2C] ?: false
         )
@@ -48,7 +48,7 @@ class SettingsRepository(private val context: Context) {
                 notifyMode = NotifyMode.entries.firstOrNull { it.id == prefs[Keys.NOTIFY_MODE] }
                     ?: NotifyMode.SOUND,
                 systemNotifications = prefs[Keys.SYSTEM_NOTIFICATIONS] ?: true,
-                githubRepo = prefs[Keys.GITHUB_REPO] ?: "B7BE1/Majra",
+                githubRepo = prefs[Keys.GITHUB_REPO] ?: "m7kor/Majra",
                 autoCheckUpdate = prefs[Keys.AUTO_CHECK_UPDATE] ?: true,
                 useAria2c = prefs[Keys.USE_ARIA2C] ?: false
             )
@@ -58,7 +58,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SPEED_LIMIT_MB] = next.speedLimitMb.coerceAtLeast(0)
             prefs[Keys.NOTIFY_MODE] = next.notifyMode.id
             prefs[Keys.SYSTEM_NOTIFICATIONS] = next.systemNotifications
-            prefs[Keys.GITHUB_REPO] = next.githubRepo.trim().ifEmpty { "B7BE1/Majra" }
+            prefs[Keys.GITHUB_REPO] = next.githubRepo.trim().ifEmpty { "m7kor/Majra" }
             prefs[Keys.AUTO_CHECK_UPDATE] = next.autoCheckUpdate
             prefs[Keys.USE_ARIA2C] = next.useAria2c
         }

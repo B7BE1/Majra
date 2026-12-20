@@ -14,6 +14,9 @@
     <!-- Notifications (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Self-update APK installer (Android 8+) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Legacy storage for Android 7.0 - 9.0 (API 24-28) -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"

@@ -29,6 +29,7 @@ import com.majra.app.data.ToastKind
 import com.majra.app.data.ToastMessage
 import com.majra.app.data.UpdateChecker
 import com.majra.app.data.UpdateInfo
+import com.majra.app.data.UpdateInstaller
 import com.majra.app.data.UrlValidator
 import com.majra.app.data.VideoMetadata
 import com.majra.app.data.VideoQuality
@@ -114,6 +115,12 @@ class MajraViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateInfo = MutableStateFlow<UpdateInfo?>(null)
     val updateInfo: StateFlow<UpdateInfo?> = _updateInfo.asStateFlow()
 
+    private val _updateDownloading = MutableStateFlow(false)
+    val updateDownloading: StateFlow<Boolean> = _updateDownloading.asStateFlow()
+
+    private val _updateDownloadProgress = MutableStateFlow(0f)
+    val updateDownloadProgress: StateFlow<Float> = _updateDownloadProgress.asStateFlow()
+
     private val _ytdlpUpdating = MutableStateFlow(false)
     val ytdlpUpdating: StateFlow<Boolean> = _ytdlpUpdating.asStateFlow()
 
@@ -168,6 +175,13 @@ class MajraViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     else -> Unit
                 }
+            }
+        }
+        // Silent automatic GitHub update check on startup
+        viewModelScope.launch {
+            delay(4500)
+            if (_settings.value.autoCheckUpdate) {
+                checkForUpdates(manual = false)
             }
         }
     }
@@ -494,7 +508,36 @@ class MajraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUpdateDialog() {
-        _updateInfo.value = null
+        if (!_updateDownloading.value) {
+            _updateInfo.value = null
+            _updateDownloadProgress.value = 0f
+        }
+    }
+
+    fun downloadAndInstallUpdate(info: UpdateInfo) {
+        val url = info.apkDownloadUrl ?: return
+        if (_updateDownloading.value) return
+        _updateDownloading.value = true
+        _updateDownloadProgress.value = 0f
+        viewModelScope.launch {
+            val res = UpdateInstaller.downloadApk(
+                context = app,
+                downloadUrl = url,
+                assetName = info.apkAssetName ?: "Majra-${info.latestVersion}.apk",
+                onProgress = { pct -> _updateDownloadProgress.value = pct }
+            )
+            _updateDownloading.value = false
+            res.onSuccess { apkFile ->
+                val ok = UpdateInstaller.launchInstaller(app, apkFile)
+                if (!ok) {
+                    showToast(ToastKind.ERR, "تعذر فتح مثبّت التطبيقات", "امنح إذن تثبيت التطبيقات من مصادر غير معروفة")
+                } else {
+                    _updateInfo.value = null
+                }
+            }.onFailure { err ->
+                showToast(ToastKind.ERR, "فشل تنزيل التحديث", err.message ?: "")
+            }
+        }
     }
 
     fun updateYtDlpEngine() {

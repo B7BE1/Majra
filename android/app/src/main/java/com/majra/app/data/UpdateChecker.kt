@@ -75,17 +75,38 @@ object UpdateChecker {
             var apkName: String? = null
             var apkSize = 0L
             val assets = json.optJSONArray("assets")
+            val abi = android.os.Build.SUPPORTED_ABIS?.firstOrNull()?.lowercase().orEmpty()
+            var fallbackUniversalUrl: String? = null
+            var fallbackUniversalName: String? = null
+            var fallbackUniversalSize = 0L
+            var firstApkUrl: String? = null
+            var firstApkName: String? = null
+            var firstApkSize = 0L
+
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name", "")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = asset.optString("browser_download_url", "").ifEmpty { null }
-                        apkName = name
-                        apkSize = asset.optLong("size", 0L)
-                        if (name.contains("universal", ignoreCase = true)) break
+                    if (!name.endsWith(".apk", ignoreCase = true)) continue
+                    val dlUrl = asset.optString("browser_download_url", "")
+                    if (dlUrl.isEmpty()) continue
+                    val sz = asset.optLong("size", 0L)
+                    if (firstApkUrl == null) {
+                        firstApkUrl = dlUrl; firstApkName = name; firstApkSize = sz
+                    }
+                    if (abi.isNotEmpty() && name.contains(abi, ignoreCase = true)) {
+                        apkUrl = dlUrl; apkName = name; apkSize = sz
+                        break
+                    }
+                    if (name.contains("universal", ignoreCase = true)) {
+                        fallbackUniversalUrl = dlUrl; fallbackUniversalName = name; fallbackUniversalSize = sz
                     }
                 }
+            }
+            if (apkUrl == null) {
+                apkUrl = fallbackUniversalUrl ?: firstApkUrl
+                apkName = fallbackUniversalName ?: firstApkName
+                apkSize = if (fallbackUniversalUrl != null) fallbackUniversalSize else firstApkSize
             }
 
             UpdateInfo(

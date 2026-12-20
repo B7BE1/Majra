@@ -70,6 +70,8 @@ fun MainScreen(viewModel: MajraViewModel) {
     val updateChecking by viewModel.updateChecking.collectAsStateWithLifecycle()
     val updateStatusMsg by viewModel.updateStatusMsg.collectAsStateWithLifecycle()
     val updateInfo by viewModel.updateInfo.collectAsStateWithLifecycle()
+    val updateDownloading by viewModel.updateDownloading.collectAsStateWithLifecycle()
+    val updateDownloadProgress by viewModel.updateDownloadProgress.collectAsStateWithLifecycle()
 
     val cookiesPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -306,6 +308,9 @@ fun MainScreen(viewModel: MajraViewModel) {
     updateInfo?.takeIf { it.hasUpdate }?.let { info ->
         UpdateReleaseDialog(
             info = info,
+            downloading = updateDownloading,
+            downloadProgress = updateDownloadProgress,
+            onInstallClick = { viewModel.downloadAndInstallUpdate(info) },
             onDismiss = viewModel::dismissUpdateDialog
         )
     }
