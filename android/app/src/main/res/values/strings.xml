@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">مَجْرَى</string>
+    <string name="channel_downloads_name">التحميلات النشطة</string>
+    <string name="channel_downloads_desc">إشعارات تقدم تنزيل الفيديو والصوت</string>
+    <string name="channel_done_name">التحميلات المكتملة</string>
+    <string name="channel_done_desc">تنبيهات اكتمال حفظ الملفات</string>
+</resources>
