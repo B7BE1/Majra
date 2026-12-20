@@ -99,4 +99,22 @@ class MajraUnitTests {
         )
         assertTrue(yt403.contains("403"))
     }
+
+    @Test
+    fun engine_prefersH264AndAacForMp4() {
+        val avMp4 = com.majra.app.engine.MajraEngine.buildFormatSelector(
+            com.majra.app.data.DownloadMode.AV, "mp4", 1080
+        )
+        assertTrue(avMp4.startsWith("bestvideo[vcodec^=avc1][height<=?1080]+bestaudio[acodec^=mp4a]"))
+
+        val vMp4 = com.majra.app.engine.MajraEngine.buildFormatSelector(
+            com.majra.app.data.DownloadMode.VIDEO_ONLY, "mp4", 720
+        )
+        assertTrue(vMp4.startsWith("bestvideo[vcodec^=avc1][height<=?720]"))
+
+        val avMkv = com.majra.app.engine.MajraEngine.buildFormatSelector(
+            com.majra.app.data.DownloadMode.AV, "mkv", 2160
+        )
+        assertEquals("bestvideo[height<=?2160]+bestaudio/best[height<=?2160]", avMkv)
+    }
 }

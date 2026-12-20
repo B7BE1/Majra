@@ -674,12 +674,10 @@ class MajraEngine(
 
                     DownloadMode.VIDEO_ONLY -> {
                         val res = req.quality?.res ?: 0
-                        val formatSpec = if (res > 0) {
-                            "bestvideo[height<=?$res]/best[height<=?$res]"
-                        } else {
-                            "bestvideo/best"
+                        addOption("-f", buildFormatSelector(req.mode, req.container.id, res))
+                        if (req.container.id == "mp4") {
+                            addOption("-S", "vcodec:h264,ext:mp4")
                         }
-                        addOption("-f", formatSpec)
                         addOption("--postprocessor-args", "ffmpeg:-an")
                         if (req.container.id == "webm") {
                             addOption("--recode-video", "webm")
@@ -694,12 +692,10 @@ class MajraEngine(
 
                     DownloadMode.AV -> {
                         val res = req.quality?.res ?: 0
-                        val formatSpec = if (res > 0) {
-                            "bestvideo[height<=?$res]+bestaudio/best[height<=?$res]"
-                        } else {
-                            "bestvideo+bestaudio/best"
+                        addOption("-f", buildFormatSelector(req.mode, req.container.id, res))
+                        if (req.container.id == "mp4") {
+                            addOption("-S", "vcodec:h264,acodec:aac,ext:mp4:m4a")
                         }
-                        addOption("-f", formatSpec)
                         val mergeFmt = if (req.container.id == "webm") "mkv" else req.container.id
                         addOption("--merge-output-format", mergeFmt)
                         if (req.container.id == "webm") {
@@ -941,6 +937,23 @@ class MajraEngine(
         private const val TAG = "MajraEngine"
         private val SPEED_REGEX = Regex("""at\s+~?(\d+(?:\.\d+)?)(B|KiB|MiB|GiB|KB|MB|GB)/s""", RegexOption.IGNORE_CASE)
         private val TOTAL_REGEX = Regex("""of\s+~?(\d+(?:\.\d+)?)(B|KiB|MiB|GiB|KB|MB|GB)""", RegexOption.IGNORE_CASE)
+
+        fun buildFormatSelector(mode: DownloadMode, containerId: String, maxHeight: Int): String {
+            val h = if (maxHeight > 0) "[height<=?$maxHeight]" else ""
+            return when (mode) {
+                DownloadMode.AUDIO_ONLY -> "bestaudio/best"
+                DownloadMode.VIDEO_ONLY -> if (containerId == "mp4") {
+                    "bestvideo[vcodec^=avc1]$h/bestvideo[vcodec^=avc]$h/best[vcodec^=avc]$h/bestvideo$h/best$h"
+                } else {
+                    "bestvideo$h/best$h"
+                }
+                DownloadMode.AV -> if (containerId == "mp4") {
+                    "bestvideo[vcodec^=avc1]$h+bestaudio[acodec^=mp4a]/bestvideo[vcodec^=avc]$h+bestaudio/best[vcodec^=avc]$h/bestvideo$h+bestaudio/best$h"
+                } else {
+                    "bestvideo$h+bestaudio/best$h"
+                }
+            }
+        }
 
         fun localizeErrorAr(raw: String): String {
             val low = raw.lowercase()
