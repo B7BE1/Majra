@@ -159,7 +159,7 @@ data class AppSettings(
     val speedLimitMb: Int = 0, // 0 = unlimited
     val notifyMode: NotifyMode = NotifyMode.SOUND,
     val systemNotifications: Boolean = true,
-    val githubRepo: String = "m7kor/Majra",
+    val githubRepo: String = "B7BE1/Majra",
     val autoCheckUpdate: Boolean = true,
     val useAria2c: Boolean = false
 )
