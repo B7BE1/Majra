@@ -98,3 +98,23 @@ python -m unittest discover -s tests -v
 
 مرجع متطلبات يوتيوب: https://github.com/yt-dlp/yt-dlp/wiki/EJS
 مرجع مكتبة الاتصال: https://github.com/yt-dlp/yt-dlp#impersonation
+
+
+---
+
+## 📱 نسخة Android (`android/` — v3.1.0)
+
+تمت إضافة بورت أصلي ومتكامل لتطبيق **مَجْرَى (Majra)** لنظام Android داخل مجلد [`android/`](android/):
+
+- **التقنية**: Kotlin + Jetpack Compose + `youtubedl-android` (`yt-dlp` + `FFmpeg` + `aria2c`) مدمج بالكامل + **Media3 ExoPlayer** للمعاينة المحلية عند القص.
+- **نفس الهوية البصرية**: وضع داكن (`#0F0E0D`) وفاتح (`#F5F2EC`) مع اللون القرمزي (`#FF3D4E`) وخطوط **IBM Plex Sans Arabic** و**IBM Plex Mono** مدمجة داخل التطبيق.
+- **التوافق**: يدعم **Android 7.0 (`minSdk 24`) حتى Android 15 (`targetSdk 35`)** بملفات APK لكل معمارية (`arm64-v8a`، `armeabi-v7a`، `x86_64`، `x86`) + نسخة **Universal**.
+- **متجاوب**: تخطيط متكيف على 3 مستويات (`Compact` / `Medium` / `Expanded`).
+- **مميزات Android**: استقبال الروابط من قائمة المشاركة (`ACTION_SEND`)، خدمة خلفية (`ForegroundService`)، حفظ تلقائي في `Downloads/Majra/`، إشعار اكتمال مع أزرار فتح ومشاركة، تحديث تلقائي لـ `yt-dlp` كل 24 ساعة، ومعاينة محلية خفيفة للقص.
+
+### بناء نسخة Android
+```bash
+cd android
+gradle testDebugUnitTest assembleDebug
+```
+أو تلقائيًا عبر **GitHub Actions** من ملف [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml).

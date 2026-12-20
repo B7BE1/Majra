@@ -1,0 +1,969 @@
+package com.majra.app.engine
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import com.majra.app.data.AppSettings
+import com.majra.app.data.DownloadJobState
+import com.majra.app.data.DownloadMode
+import com.majra.app.data.DownloadRequest
+import com.majra.app.data.Formatters
+import com.majra.app.data.HistoryItem
+import com.majra.app.data.HistoryRepository
+import com.majra.app.data.JobStatus
+import com.majra.app.data.MonitorStats
+import com.majra.app.data.SubtitleOption
+import com.majra.app.data.UrlValidator
+import com.majra.app.data.VideoMetadata
+import com.majra.app.data.VideoQuality
+import com.majra.app.service.MajraDownloadService
+import com.yausername.aria2c.Aria2c
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
+
+class MajraEngine(
+    private val context: Context,
+    private val historyRepo: HistoryRepository
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val initMutex = Mutex()
+    private val queueMutex = Mutex()
+
+    private val workRoot = File(context.cacheDir, "majra_jobs").apply { mkdirs() }
+    private val previewRoot = File(context.cacheDir, "majra_preview").apply { mkdirs() }
+    val cookiesFile: File = File(context.filesDir, "cookies.txt")
+    private val ytdlpStampFile: File = File(context.filesDir, "ytdlp_last_update.txt")
+
+    @Volatile
+    private var currentSettings: AppSettings = AppSettings()
+
+    private val _initialized = MutableStateFlow(false)
+    val initialized: StateFlow<Boolean> = _initialized.asStateFlow()
+
+    private val _initError = MutableStateFlow<String?>(null)
+    val initError: StateFlow<String?> = _initError.asStateFlow()
+
+    private val _activeJobs = MutableStateFlow<List<DownloadJobState>>(emptyList())
+    val activeJobs: StateFlow<List<DownloadJobState>> = _activeJobs.asStateFlow()
+
+    private val _monitorStats = MutableStateFlow(MonitorStats())
+    val monitorStats: StateFlow<MonitorStats> = _monitorStats.asStateFlow()
+
+    private val _completionEvents = MutableSharedFlow<HistoryItem>(extraBufferCapacity = 32)
+    val completionEvents: SharedFlow<HistoryItem> = _completionEvents.asSharedFlow()
+
+    private val pendingQueue = ArrayDeque<Pair<String, DownloadRequest>>()
+    private val runningIds = ConcurrentHashMap.newKeySet<String>()
+    private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
+    private val speedHistory = ArrayDeque<Float>()
+    private var sessionDoneBytes = 0L
+
+    init {
+        // Periodic monitor ticker (matches Majra desktop 800ms live monitor + sparkline)
+        scope.launch {
+            while (isActive) {
+                delay(800)
+                refreshStats()
+            }
+        }
+        // Auto-check yt-dlp update once every 24h in background so YouTube/Instagram don't break
+        scope.launch {
+            delay(4000)
+            maybeAutoUpdateYtDlp()
+        }
+    }
+
+    private suspend fun maybeAutoUpdateYtDlp() {
+        val last = runCatching { ytdlpStampFile.readText().trim().toLong() }.getOrDefault(0L)
+        val oneDayMs = 24L * 60L * 60L * 1000L
+        if (System.currentTimeMillis() - last < oneDayMs) return
+        val res = updateYtDlp()
+        if (res.isSuccess) {
+            runCatching { ytdlpStampFile.writeText(System.currentTimeMillis().toString()) }
+            Log.i(TAG, "Auto-updated yt-dlp: ${res.getOrNull()}")
+        }
+    }
+
+    fun applySettings(settings: AppSettings) {
+        currentSettings = settings
+    }
+
+    suspend fun ensureInitialized(): Boolean = initMutex.withLock {
+        if (_initialized.value) return true
+        return withContext(Dispatchers.IO) {
+            try {
+                YoutubeDL.getInstance().init(context)
+                FFmpeg.getInstance().init(context)
+                runCatching { Aria2c.getInstance().init(context) }
+                _initError.value = null
+                _initialized.value = true
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to initialize yt-dlp/ffmpeg", e)
+                _initError.value = e.message ?: "تعذر تهيئة محرك yt-dlp"
+                false
+            }
+        }
+    }
+
+    suspend fun updateYtDlp(): Result<String> = withContext(Dispatchers.IO) {
+        if (!ensureInitialized()) {
+            return@withContext Result.failure(IllegalStateException(_initError.value ?: "المحرك غير جاهز"))
+        }
+        runCatching {
+            val status = YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+            when (status) {
+                YoutubeDL.UpdateStatus.DONE -> "تم تحديث محرك yt-dlp بنجاح"
+                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "محرك yt-dlp محدّث بالفعل"
+                else -> "حالة التحديث: ${status?.name ?: "غير معروفة"}"
+            }
+        }
+    }
+
+    fun hasCookies(): Boolean = cookiesFile.exists() && cookiesFile.length() > 0L
+
+    suspend fun importCookies(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                cookiesFile.outputStream().use { out -> input.copyTo(out) }
+            } ?: throw IllegalStateException("تعذر قراءة ملف الكوكيز")
+            Unit
+        }
+    }
+
+    fun clearCookies() {
+        runCatching { cookiesFile.delete() }
+    }
+
+    /**
+     * Downloads a lightweight local preview video (360p-480p MP4) so ExoPlayer can play
+     * and scrub trim boundaries reliably across YouTube, TikTok, and Instagram with zero 403s.
+     */
+    suspend fun preparePreviewVideo(rawUrl: String): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = UrlValidator.cleanUrl(UrlValidator.validate(rawUrl))
+            if (!ensureInitialized()) {
+                throw IllegalStateException(_initError.value ?: "تعذر تهيئة المحرك")
+            }
+            val key = url.hashCode().toUInt().toString(16)
+            val existing = previewRoot.listFiles()?.firstOrNull {
+                it.name.startsWith("prev_${key}.") && it.isFile && it.length() > 10_000L
+            }
+            if (existing != null) return@runCatching existing
+
+            clearPreviewCache()
+            val outTemplate = File(previewRoot, "prev_${key}.%(ext)s").absolutePath
+            val processId = "preview-$key"
+
+            var lastErr: Exception? = null
+            for (attempt in 0..2) {
+                try {
+                    val req = YoutubeDLRequest(url).apply {
+                        addOption("-o", outTemplate)
+                        addOption("-f", "best[height<=480][ext=mp4]/best[height<=480]/worst[ext=mp4]/worst")
+                        addOption("--no-warnings")
+                        applyBaseResilienceOptions(this, url, attempt)
+                    }
+                    YoutubeDL.getInstance().execute(req, processId = processId)
+                    lastErr = null
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
+                    if (!shouldRetryWithFallback(e.message.orEmpty(), attempt)) throw e
+                }
+            }
+            if (lastErr != null) throw lastErr
+
+            val outFile = previewRoot.listFiles()
+                ?.filter { it.isFile && it.length() > 10_000L }
+                ?.maxByOrNull { it.length() }
+                ?: throw IllegalStateException("تعذر تجهيز ملف المعاينة")
+            outFile
+        }
+    }
+
+    fun clearPreviewCache() {
+        runCatching {
+            previewRoot.listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    /**
+     * Converts Android CookieManager cookie header string for a domain into Netscape cookies.txt format,
+     * preserving existing cookies for other domains.
+     */
+    suspend fun saveCookiesFromHeader(domain: String, cookieHeader: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanDomain = if (domain.startsWith(".")) domain else ".$domain"
+            val existingLines = if (cookiesFile.exists()) {
+                cookiesFile.readLines(Charsets.UTF_8)
+                    .filter { it.isNotBlank() && !it.startsWith("#") }
+                    .filterNot { line ->
+                        val cols = line.split('\t')
+                        cols.isNotEmpty() && cols[0].equals(cleanDomain, ignoreCase = true)
+                    }
+            } else {
+                emptyList()
+            }
+
+            val expiry = (System.currentTimeMillis() / 1000L) + 365L * 24L * 3600L
+            val newLines = mutableListOf<String>()
+            cookieHeader.split(';').forEach { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0) {
+                    val name = part.substring(0, idx).trim()
+                    val value = part.substring(idx + 1).trim()
+                    if (name.isNotEmpty() && value.isNotEmpty()) {
+                        newLines.add("$cleanDomain\tTRUE\t/\tTRUE\t$expiry\t$name\t$value")
+                    }
+                }
+            }
+
+            if (newLines.isEmpty()) {
+                throw IllegalStateException("لم يتم العثور على جلسة تسجيل دخول صالحة بعد")
+            }
+
+            val content = buildString {
+                appendLine("# Netscape HTTP Cookie File")
+                appendLine("# Generated by Majra Android")
+                existingLines.forEach { appendLine(it) }
+                newLines.forEach { appendLine(it) }
+            }
+            cookiesFile.writeText(content, Charsets.UTF_8)
+            newLines.size
+        }
+    }
+
+    private fun applyBaseResilienceOptions(req: YoutubeDLRequest, url: String, attempt: Int) {
+        val platform = UrlValidator.detectPlatform(url)
+        req.addOption("--no-playlist")
+        req.addOption("--no-warnings")
+        req.addOption("--socket-timeout", "25")
+        req.addOption("--retries", "3")
+
+        if (hasCookies()) {
+            req.addOption("--cookies", cookiesFile.absolutePath)
+        }
+
+        // Attempt 0 MUST match Windows Majra: use yt-dlp's own native extractor defaults
+        // (custom mobile UA or forced player_client causes Instagram login walls & YouTube 403!).
+        if (attempt == 0) return
+
+        req.addOption("--no-check-certificates")
+        req.addOption("--geo-bypass")
+        req.addOption("--fragment-retries", "5")
+
+        when (platform) {
+            "YouTube" -> {
+                val clientArg = when (attempt) {
+                    1 -> "youtube:player_client=android_vr,tv,web"
+                    else -> "youtube:player_client=ios,android,web"
+                }
+                req.addOption("--extractor-args", clientArg)
+            }
+            "Instagram" -> {
+                req.addOption(
+                    "--user-agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+            }
+        }
+    }
+
+    private fun shouldRetryWithFallback(errorMsg: String, attempt: Int): Boolean {
+        if (attempt >= 2) return false
+        val low = errorMsg.lowercase()
+        return low.contains("403") ||
+            low.contains("forbidden") ||
+            low.contains("sign in") ||
+            low.contains("login") ||
+            low.contains("rate-limit") ||
+            low.contains("not available") ||
+            low.contains("bot") ||
+            low.contains("nsig") ||
+            low.contains("signature") ||
+            low.contains("player") ||
+            low.contains("unable to extract") ||
+            low.contains("requested format is not available")
+    }
+
+    suspend fun analyzeUrl(rawUrl: String): VideoMetadata = withContext(Dispatchers.IO) {
+        val url = UrlValidator.cleanUrl(UrlValidator.validate(rawUrl))
+        if (!ensureInitialized()) {
+            throw IllegalStateException(_initError.value ?: "تعذر تهيئة محرك التحليل")
+        }
+
+        var lastError: Exception? = null
+        var out = ""
+        for (attempt in 0..2) {
+            try {
+                val request = YoutubeDLRequest(url).apply {
+                    addOption("--dump-single-json")
+                    addOption("--skip-download")
+                    applyBaseResilienceOptions(this, url, attempt)
+                }
+                val response = YoutubeDL.getInstance().execute(request)
+                out = response.out.trim()
+                if (out.isNotEmpty()) {
+                    lastError = null
+                    break
+                }
+            } catch (e: Exception) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                if (!shouldRetryWithFallback(msg, attempt)) {
+                    throw IllegalStateException(localizeErrorAr(msg), e)
+                }
+                Log.w(TAG, "Analyze attempt $attempt failed, retrying with fallback client: $msg")
+            }
+        }
+        if (lastError != null) {
+            throw IllegalStateException(localizeErrorAr(lastError.message.orEmpty()), lastError)
+        }
+        if (out.isEmpty()) {
+            throw IllegalStateException("لم نتمكن من جلب معلومات هذا الرابط")
+        }
+
+        val info = JSONObject(out)
+        if (info.has("entries") && !info.isNull("entries")) {
+            throw IllegalArgumentException(
+                "هذا الرابط يحتوي عدة عناصر. استخدم رابط فيديو أو ريل واحد؛ الألبومات وقوائم التشغيل غير مدعومة حاليًا."
+            )
+        }
+        if (info.optBoolean("is_live", false)) {
+            throw IllegalArgumentException("البث المباشر غير مدعوم؛ انتظر انتهاء البث.")
+        }
+
+        val webpageUrl = UrlValidator.tryValidate(info.optString("webpage_url", url)) ?: url
+        val platform = UrlValidator.detectPlatform(webpageUrl)
+        val duration = info.optInt("duration", 0).coerceAtLeast(0)
+        val views = info.optLong("view_count", 0L).coerceAtLeast(0L)
+        val uploadDate = info.optString("upload_date", "")
+
+        var thumbUrl = info.optString("thumbnail", "")
+        val thumbs = info.optJSONArray("thumbnails")
+        if (thumbs != null && thumbs.length() > 0) {
+            var bestW = -1
+            for (i in 0 until thumbs.length()) {
+                val t = thumbs.optJSONObject(i) ?: continue
+                val w = t.optInt("width", 0)
+                val u = t.optString("url", "")
+                if (u.isNotEmpty() && w >= bestW) {
+                    bestW = w
+                    thumbUrl = u
+                }
+            }
+        }
+
+        val validByH = linkedMapOf<Int, MutableList<JSONObject>>()
+        val formats = info.optJSONArray("formats")
+        if (formats != null) {
+            for (i in 0 until formats.length()) {
+                val f = formats.optJSONObject(i) ?: continue
+                val h = f.optInt("height", 0)
+                val vcodec = f.optString("vcodec", "none")
+                if (h < 144 || vcodec == "none") continue
+                validByH.getOrPut(h) { mutableListOf() }.add(f)
+            }
+        }
+
+        val qualities = validByH.keys.sortedDescending().map { h ->
+            val list = validByH[h]!!
+            val best = list.maxWithOrNull(
+                compareBy<JSONObject>({ it.optDouble("fps", 0.0) }, { it.optDouble("tbr", 0.0) })
+            ) ?: list.first()
+            val fps = best.optDouble("fps", 30.0).roundToInt().coerceAtLeast(1)
+            val codecRaw = best.optString("vcodec", "")
+            val codec = when {
+                codecRaw.contains("av01", ignoreCase = true) -> "AV1"
+                codecRaw.contains("vp9", ignoreCase = true) -> "VP9"
+                else -> "H.264"
+            }
+            val name = when {
+                h >= 4320 -> "8K فائقة الوضوح"
+                h >= 2160 -> "4K فائقة الوضوح"
+                h >= 1440 -> "QHD"
+                h >= 1080 -> "Full HD"
+                h >= 720 -> "HD"
+                else -> "SD"
+            }
+
+            val sizeBytes = best.optLong("filesize", 0L)
+                .takeIf { it > 0L } ?: best.optLong("filesize_approx", 0L)
+            val tbr = best.optDouble("tbr", 0.0)
+            var mbps = 0.0
+            if (duration > 0 && sizeBytes > 0) {
+                mbps = (sizeBytes * 8.0) / (duration * 1_000_000.0)
+            } else if (tbr > 0) {
+                mbps = tbr / 1000.0
+            }
+            if (mbps <= 0.0) {
+                mbps = when {
+                    h >= 2160 -> 20.0
+                    h >= 1080 -> 8.0
+                    h >= 720 -> 2.5
+                    else -> 1.0
+                }
+            }
+
+            VideoQuality(
+                id = "${h}p$fps",
+                res = h,
+                label = "${h}p",
+                name = name,
+                fps = fps,
+                codec = codec,
+                mbps = (mbps * 100).roundToInt() / 100.0,
+                hdr = best.optString("format_note", "").contains("hdr", ignoreCase = true),
+                best = h >= 2160,
+                compat = (h == 1080 && fps <= 30) || (h == 720 && fps <= 30)
+            )
+        }.ifEmpty {
+            listOf(
+                VideoQuality(
+                    id = "best",
+                    res = 0,
+                    label = "أفضل جودة",
+                    name = "الدقة غير معلنة",
+                    fps = 0,
+                    codec = "المصدر",
+                    mbps = 0.0
+                )
+            )
+        }
+
+        // Pick a direct playable stream URL (video + audio) + its exact HTTP headers for ExoPlayer.
+        val (previewStreamUrl, previewHeaders) = run {
+            var bestCombinedUrl = ""
+            var bestCombinedScore = -1
+            var bestCombinedHeaders = emptyMap<String, String>()
+            var fallbackVideoUrl = ""
+            var fallbackVideoHeaders = emptyMap<String, String>()
+
+            fun extractHeaders(obj: JSONObject?): Map<String, String> {
+                val map = linkedMapOf<String, String>()
+                val hdrs = obj?.optJSONObject("http_headers") ?: return map
+                val keys = hdrs.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = hdrs.optString(k, "")
+                    if (k.isNotBlank() && v.isNotBlank()) map[k] = v
+                }
+                return map
+            }
+
+            val topHeaders = extractHeaders(info)
+            if (formats != null) {
+                for (i in 0 until formats.length()) {
+                    val f = formats.optJSONObject(i) ?: continue
+                    val u = f.optString("url", "")
+                    if (!u.startsWith("http")) continue
+                    val vc = f.optString("vcodec", "none")
+                    val ac = f.optString("acodec", "none")
+                    val ext = f.optString("ext", "")
+                    val proto = f.optString("protocol", "")
+                    val h = f.optInt("height", 0)
+                    val isDirectHttp = proto.startsWith("http") && !proto.contains("dash") && !proto.contains("m3u8")
+                    val hdrs = extractHeaders(f).ifEmpty { topHeaders }
+                    if (vc != "none" && ac != "none" && isDirectHttp) {
+                        val score = (if (ext == "mp4") 1000 else 0) + (if (h in 360..720) 500 + h else h.coerceAtMost(480))
+                        if (score > bestCombinedScore) {
+                            bestCombinedScore = score
+                            bestCombinedUrl = u
+                            bestCombinedHeaders = hdrs
+                        }
+                    } else if (fallbackVideoUrl.isEmpty() && vc != "none" && isDirectHttp && ext == "mp4") {
+                        fallbackVideoUrl = u
+                        fallbackVideoHeaders = hdrs
+                    }
+                }
+            }
+            val finalUrl = bestCombinedUrl.ifEmpty {
+                info.optString("url", "").takeIf { it.startsWith("http") } ?: fallbackVideoUrl
+            }
+            val finalHeaders = when {
+                bestCombinedUrl.isNotEmpty() -> bestCombinedHeaders
+                finalUrl == fallbackVideoUrl -> fallbackVideoHeaders
+                else -> topHeaders
+            }
+            finalUrl to finalHeaders
+        }
+
+        VideoMetadata(
+            id = info.optString("id", ""),
+            url = webpageUrl,
+            platform = platform,
+            title = info.optString("title", "فيديو بدون عنوان"),
+            channel = info.optString("uploader").ifEmpty { info.optString("channel", platform) },
+            duration = duration,
+            views = views,
+            age = Formatters.relativeAgeAr(uploadDate),
+            thumb = thumbUrl,
+            videoQualities = qualities,
+            previewStreamUrl = previewStreamUrl,
+            previewHeaders = previewHeaders
+        )
+    }
+
+    suspend fun enqueueJob(req: DownloadRequest): DownloadJobState {
+        val validUrl = UrlValidator.validate(req.url)
+        if (req.trim) {
+            if (!req.fromSeconds.isFinite() || !req.toSeconds.isFinite() ||
+                req.fromSeconds < 0.0 || req.toSeconds <= req.fromSeconds ||
+                (req.duration > 0 && req.toSeconds > req.duration + 1.0)
+            ) {
+                throw IllegalArgumentException("أوقات القص غير صالحة")
+            }
+        }
+
+        val jobId = "j-${System.currentTimeMillis() / 1000}-${UUID.randomUUID().toString().take(6)}"
+        val ext = if (req.mode == DownloadMode.AUDIO_ONLY) req.audio.ext else req.container.id
+        val safeName = req.filename.trim()
+            .takeIf { it.isNotEmpty() }
+            ?.let { Formatters.sanitizeName(it.substringBeforeLast('.', it)) + ".$ext" }
+            ?: "${Formatters.sanitizeName(req.title)}.$ext"
+
+        val jobState = DownloadJobState(
+            id = jobId,
+            videoId = req.videoId,
+            url = validUrl,
+            title = req.title,
+            channel = req.channel,
+            thumb = req.thumb,
+            filename = safeName,
+            status = JobStatus.QUEUED,
+            stageText = "في الانتظار"
+        )
+
+        queueMutex.withLock {
+            _activeJobs.value = listOf(jobState) + _activeJobs.value
+            pendingQueue.addLast(jobId to req.copy(url = validUrl, filename = safeName))
+        }
+
+        MajraDownloadService.start(context)
+        pumpQueue()
+        refreshStats()
+        return jobState
+    }
+
+    suspend fun cancelJob(jobId: String) {
+        cancelledIds.add(jobId)
+        runCatching { YoutubeDL.getInstance().destroyProcessById(jobId) }
+
+        val target = queueMutex.withLock {
+            pendingQueue.removeAll { it.first == jobId }
+            val existing = _activeJobs.value.firstOrNull { it.id == jobId }
+            _activeJobs.value = _activeJobs.value.filterNot { it.id == jobId }
+            existing
+        }
+
+        if (target != null && target.status != JobStatus.DONE) {
+            val item = HistoryItem(
+                id = target.id,
+                videoId = target.videoId,
+                url = target.url,
+                title = target.title,
+                channel = target.channel,
+                thumb = target.thumb,
+                filename = target.filename,
+                status = JobStatus.CANCELLED,
+                sizeBytes = target.downloadedBytes
+            )
+            historyRepo.record(item)
+        }
+        refreshStats()
+    }
+
+    private suspend fun pumpQueue() {
+        queueMutex.withLock {
+            val maxSlots = currentSettings.maxConcurrent.coerceIn(1, 6)
+            while (runningIds.size < maxSlots && pendingQueue.isNotEmpty()) {
+                val (jobId, req) = pendingQueue.removeFirst()
+                if (cancelledIds.contains(jobId)) continue
+                runningIds.add(jobId)
+                updateJob(jobId) {
+                    it.copy(status = JobStatus.META, stageText = "جلب معلومات الفيديو…")
+                }
+                scope.launch {
+                    executeJob(jobId, req)
+                }
+            }
+        }
+    }
+
+    private suspend fun executeJob(jobId: String, req: DownloadRequest) {
+        val jobDir = File(workRoot, jobId).apply { mkdirs() }
+        try {
+            if (!ensureInitialized()) {
+                throw IllegalStateException(_initError.value ?: "تعذر تهيئة المحرك")
+            }
+            if (cancelledIds.contains(jobId)) throw CancellationException("cancelled")
+
+            updateJob(jobId) { it.copy(status = JobStatus.DOWNLOADING, stageText = "بدء التحميل…") }
+
+            val cleanTargetUrl = UrlValidator.cleanUrl(req.url)
+            val baseName = Formatters.sanitizeName(req.filename.substringBeforeLast('.', req.filename))
+            val outTemplate = File(jobDir, "$baseName.%(ext)s").absolutePath
+
+            fun buildDownloadRequest(attempt: Int): YoutubeDLRequest = YoutubeDLRequest(cleanTargetUrl).apply {
+                addOption("-o", outTemplate)
+                addOption("--newline")
+                addOption("--continue")
+                applyBaseResilienceOptions(this, cleanTargetUrl, attempt)
+
+                // Speed limit distributed across maxConcurrent
+                if (currentSettings.speedLimitMb > 0) {
+                    val perJobBytes = (currentSettings.speedLimitMb * 1024L * 1024L) /
+                        currentSettings.maxConcurrent.coerceAtLeast(1)
+                    addOption("--limit-rate", "${perJobBytes}B")
+                }
+
+                // Optional aria2c accelerator for large files (disabled on fallback retry)
+                if (currentSettings.useAria2c && !req.trim && attempt == 0) {
+                    addOption("--downloader", "libaria2c.so")
+                    addOption("--downloader-args", "aria2c:'-c -x 8 -s 8 -k 1M'")
+                }
+
+                // Exact trim section if requested
+                if (req.trim) {
+                    val startStr = Formatters.fmtDur(req.fromSeconds)
+                    val endStr = Formatters.fmtDur(req.toSeconds)
+                    addOption("--download-sections", "*$startStr-$endStr")
+                    addOption("--force-keyframes-at-cuts")
+                }
+
+                when (req.mode) {
+                    DownloadMode.AUDIO_ONLY -> {
+                        val codec = req.audio.ext
+                        val quality = if (codec == "opus") {
+                            req.audio.kbps.coerceAtMost(256).toString() + "K"
+                        } else {
+                            req.audio.kbps.toString() + "K"
+                        }
+                        addOption("-f", "bestaudio/best")
+                        addOption("-x")
+                        addOption("--audio-format", codec)
+                        addOption("--audio-quality", quality)
+                        if (req.metaOn) addOption("--embed-metadata")
+                        if (req.thumbOn && codec in listOf("mp3", "m4a", "flac")) {
+                            addOption("--embed-thumbnail")
+                        }
+                    }
+
+                    DownloadMode.VIDEO_ONLY -> {
+                        val res = req.quality?.res ?: 0
+                        val formatSpec = if (res > 0) {
+                            "bestvideo[height<=?$res]/best[height<=?$res]"
+                        } else {
+                            "bestvideo/best"
+                        }
+                        addOption("-f", formatSpec)
+                        addOption("--postprocessor-args", "ffmpeg:-an")
+                        if (req.container.id == "webm") {
+                            addOption("--recode-video", "webm")
+                        } else {
+                            addOption("--remux-video", req.container.id)
+                        }
+                        if (req.metaOn) addOption("--embed-metadata")
+                        if (req.thumbOn && req.container.id in listOf("mp4", "mkv")) {
+                            addOption("--embed-thumbnail")
+                        }
+                    }
+
+                    DownloadMode.AV -> {
+                        val res = req.quality?.res ?: 0
+                        val formatSpec = if (res > 0) {
+                            "bestvideo[height<=?$res]+bestaudio/best[height<=?$res]"
+                        } else {
+                            "bestvideo+bestaudio/best"
+                        }
+                        addOption("-f", formatSpec)
+                        val mergeFmt = if (req.container.id == "webm") "mkv" else req.container.id
+                        addOption("--merge-output-format", mergeFmt)
+                        if (req.container.id == "webm") {
+                            addOption("--recode-video", "webm")
+                        } else {
+                            addOption("--remux-video", req.container.id)
+                        }
+                        if (req.metaOn) addOption("--embed-metadata")
+                        if (req.thumbOn && req.container.id in listOf("mp4", "mkv")) {
+                            addOption("--embed-thumbnail")
+                        }
+
+                        // Subtitles
+                        when (req.subs) {
+                            SubtitleOption.AR_EMBED -> {
+                                addOption("--write-subs")
+                                addOption("--write-auto-subs")
+                                addOption("--sub-langs", "ar.*")
+                                addOption("--convert-subs", "srt")
+                                addOption("--embed-subs")
+                            }
+                            SubtitleOption.AR_SRT -> {
+                                addOption("--write-subs")
+                                addOption("--write-auto-subs")
+                                addOption("--sub-langs", "ar.*")
+                                addOption("--convert-subs", "srt")
+                            }
+                            SubtitleOption.EN_SRT -> {
+                                addOption("--write-subs")
+                                addOption("--write-auto-subs")
+                                addOption("--sub-langs", "en.*")
+                                addOption("--convert-subs", "srt")
+                            }
+                            SubtitleOption.NONE -> Unit
+                        }
+                    }
+                }
+            }
+
+            var dlError: Exception? = null
+            for (attempt in 0..2) {
+                if (cancelledIds.contains(jobId)) throw CancellationException("cancelled")
+                if (attempt > 0) {
+                    updateJob(jobId) {
+                        it.copy(
+                            status = JobStatus.DOWNLOADING,
+                            stageText = "إعادة المحاولة بطريقة بديلة (${attempt + 1}/3)…"
+                        )
+                    }
+                }
+                try {
+                    val ydlReq = buildDownloadRequest(attempt)
+                    YoutubeDL.getInstance().execute(ydlReq, processId = jobId) { progress, etaInSeconds, line ->
+                        if (cancelledIds.contains(jobId)) return@execute
+                        val speed = parseSpeedBytesPerSec(line)
+                        val total = parseTotalBytes(line)
+                        val pct = progress.coerceIn(0f, 100f)
+                        val downloaded = if (total > 0L) ((pct / 100f) * total).toLong() else 0L
+
+                        val isPost = line.contains("[Merger]", ignoreCase = true) ||
+                            line.contains("[ExtractAudio]", ignoreCase = true) ||
+                            line.contains("[VideoRemuxer]", ignoreCase = true) ||
+                            line.contains("[VideoConvertor]", ignoreCase = true) ||
+                            line.contains("[Metadata]", ignoreCase = true) ||
+                            line.contains("[EmbedThumbnail]", ignoreCase = true)
+
+                        updateJob(jobId) { state ->
+                            if (isPost) {
+                                state.copy(
+                                    status = JobStatus.MERGING,
+                                    percent = 100f,
+                                    speedBytesPerSec = 0.0,
+                                    etaSeconds = 0,
+                                    stageText = "دمج المسارات ومعالجة الوسائط (FFmpeg)…"
+                                )
+                            } else {
+                                state.copy(
+                                    status = JobStatus.DOWNLOADING,
+                                    percent = pct,
+                                    speedBytesPerSec = if (speed > 0) speed else state.speedBytesPerSec,
+                                    etaSeconds = etaInSeconds.toInt().coerceAtLeast(0),
+                                    totalBytes = if (total > 0) total else state.totalBytes,
+                                    downloadedBytes = if (downloaded > 0) downloaded else state.downloadedBytes,
+                                    stageText = "جاري التحميل · ${String.format(java.util.Locale.US, "%.1f", pct)}%"
+                                )
+                            }
+                        }
+                    }
+                    dlError = null
+                    break
+                } catch (e: Exception) {
+                    dlError = e
+                    val msg = e.message.orEmpty()
+                    if (cancelledIds.contains(jobId) || !shouldRetryWithFallback(msg, attempt)) {
+                        throw e
+                    }
+                    Log.w(TAG, "Download job $jobId attempt $attempt failed, retrying: $msg")
+                }
+            }
+            if (dlError != null) throw dlError
+
+            if (cancelledIds.contains(jobId)) throw CancellationException("cancelled")
+
+            val targetExt = if (req.mode == DownloadMode.AUDIO_ONLY) req.audio.ext else req.container.id
+            val producedFiles = jobDir.listFiles()?.filter { it.isFile } ?: emptyList()
+            val mediaFile = producedFiles.firstOrNull { it.extension.equals(targetExt, ignoreCase = true) }
+                ?: producedFiles.maxByOrNull { it.length() }
+                ?: throw IllegalStateException("لم يتم العثور على الملف النهائي بعد التنزيل")
+
+            // Save main media file to Downloads/Majra/
+            val saved = MediaStoreSaver.saveToDownloads(context, mediaFile, mediaFile.name)
+
+            // Also save separate SRT subtitle files if generated
+            producedFiles
+                .filter { it.extension.equals("srt", ignoreCase = true) }
+                .forEach { srt ->
+                    runCatching { MediaStoreSaver.saveToDownloads(context, srt, srt.name) }
+                }
+
+            sessionDoneBytes += saved.sizeBytes
+
+            val doneItem = HistoryItem(
+                id = jobId,
+                videoId = req.videoId,
+                url = req.url,
+                title = req.title,
+                channel = req.channel,
+                thumb = req.thumb,
+                filename = mediaFile.name,
+                status = JobStatus.DONE,
+                sizeBytes = saved.sizeBytes,
+                finalUri = saved.uriString,
+                finalPath = saved.path,
+                mimeType = saved.mimeType
+            )
+
+            queueMutex.withLock {
+                _activeJobs.value = _activeJobs.value.filterNot { it.id == jobId }
+            }
+            historyRepo.record(doneItem)
+            _completionEvents.tryEmit(doneItem)
+        } catch (_: CancellationException) {
+            // Already recorded in cancelJob
+        } catch (e: Exception) {
+            if (!cancelledIds.contains(jobId)) {
+                Log.e(TAG, "Job $jobId failed", e)
+                val msg = localizeErrorAr(e.message.orEmpty())
+                val errState = _activeJobs.value.firstOrNull { it.id == jobId }
+                queueMutex.withLock {
+                    _activeJobs.value = _activeJobs.value.filterNot { it.id == jobId }
+                }
+                val item = HistoryItem(
+                    id = jobId,
+                    videoId = req.videoId,
+                    url = req.url,
+                    title = req.title,
+                    channel = req.channel,
+                    thumb = req.thumb,
+                    filename = errState?.filename ?: req.filename,
+                    status = JobStatus.ERROR,
+                    error = msg,
+                    sizeBytes = errState?.downloadedBytes ?: 0L
+                )
+                historyRepo.record(item)
+                _completionEvents.tryEmit(item)
+            }
+        } finally {
+            runningIds.remove(jobId)
+            cancelledIds.remove(jobId)
+            runCatching { jobDir.deleteRecursively() }
+            pumpQueue()
+            refreshStats()
+            if (_activeJobs.value.isEmpty() && runningIds.isEmpty()) {
+                MajraDownloadService.stopIfIdle(context)
+            }
+        }
+    }
+
+    private fun updateJob(jobId: String, transform: (DownloadJobState) -> DownloadJobState) {
+        _activeJobs.value = _activeJobs.value.map {
+            if (it.id == jobId) transform(it) else it
+        }
+    }
+
+    private fun refreshStats() {
+        val jobs = _activeJobs.value
+        val active = jobs.count {
+            it.status == JobStatus.META || it.status == JobStatus.DOWNLOADING || it.status == JobStatus.MERGING
+        }
+        val queued = jobs.count { it.status == JobStatus.QUEUED }
+        val done = historyRepo.history.value.count { it.status == JobStatus.DONE }
+        val totalSpeed = jobs
+            .filter { it.status == JobStatus.DOWNLOADING }
+            .sumOf { it.speedBytesPerSec }
+        val totalSpeedMb = (totalSpeed / (1024.0 * 1024.0)).toFloat()
+
+        synchronized(speedHistory) {
+            speedHistory.addLast(totalSpeedMb)
+            while (speedHistory.size > 60) speedHistory.removeFirst()
+        }
+
+        val activeDownloaded = jobs.sumOf { it.downloadedBytes }
+        _monitorStats.value = MonitorStats(
+            active = active,
+            queued = queued,
+            done = done,
+            totalSpeedBytesPerSec = totalSpeed,
+            sessionBytes = sessionDoneBytes + activeDownloaded,
+            speedHistoryMb = synchronized(speedHistory) { speedHistory.toList() }
+        )
+    }
+
+    private fun parseSpeedBytesPerSec(line: String): Double {
+        val match = SPEED_REGEX.find(line) ?: return 0.0
+        val value = match.groupValues[1].toDoubleOrNull() ?: return 0.0
+        val unit = match.groupValues[2].lowercase()
+        return when {
+            unit.startsWith("g") -> value * 1024 * 1024 * 1024
+            unit.startsWith("m") -> value * 1024 * 1024
+            unit.startsWith("k") -> value * 1024
+            else -> value
+        }
+    }
+
+    private fun parseTotalBytes(line: String): Long {
+        val match = TOTAL_REGEX.find(line) ?: return 0L
+        val value = match.groupValues[1].toDoubleOrNull() ?: return 0L
+        val unit = match.groupValues[2].lowercase()
+        val mult = when {
+            unit.startsWith("g") -> 1024.0 * 1024.0 * 1024.0
+            unit.startsWith("m") -> 1024.0 * 1024.0
+            unit.startsWith("k") -> 1024.0
+            else -> 1.0
+        }
+        return (value * mult).toLong()
+    }
+
+    companion object {
+        private const val TAG = "MajraEngine"
+        private val SPEED_REGEX = Regex("""at\s+~?(\d+(?:\.\d+)?)(B|KiB|MiB|GiB|KB|MB|GB)/s""", RegexOption.IGNORE_CASE)
+        private val TOTAL_REGEX = Regex("""of\s+~?(\d+(?:\.\d+)?)(B|KiB|MiB|GiB|KB|MB|GB)""", RegexOption.IGNORE_CASE)
+
+        fun localizeErrorAr(raw: String): String {
+            val low = raw.lowercase()
+            return when {
+                low.contains("instagram") && (low.contains("login") || low.contains("rate-limit") || low.contains("not available") || low.contains("cookies")) ->
+                    "إنستغرام يتطلب تسجيل الدخول أو يفرض حد طلبات مؤقت. اضغط «تسجيل الدخول» من الإعدادات أو من زر الكوكيز لإضافة جلستك تلقائيًا."
+                low.contains("403") || low.contains("forbidden") ->
+                    "رفضت المنصة الاتصال (403 Forbidden). تم تجربة الطرق البديلة — حدّث محرك yt-dlp من الإعدادات أو سجّل الدخول عبر الكوكيز ثم أعد المحاولة."
+                low.contains("429") || low.contains("too many requests") ->
+                    "تم تجاوز حد الطلبات مؤقتًا من المنصة (429). انتظر قليلاً ثم أعد المحاولة."
+                low.contains("sign in to confirm") || low.contains("confirm you're not a bot") || low.contains("not a bot") ->
+                    "يطلب يوتيوب التحقق من الحساب (حماية البوت). سجّل الدخول عبر زر الكوكيز في الإعدادات أو حدّث محرك yt-dlp."
+                low.contains("private video") || low.contains("this video is private") ->
+                    "هذا الفيديو خاص ولا يمكن تنزيله بدون صلاحية أو كوكيز."
+                low.contains("video unavailable") || low.contains("has been removed") ->
+                    "الفيديو غير متاح أو تم حذفه من المنصة."
+                low.contains("age-restricted") || low.contains("confirm your age") ->
+                    "هذا الفيديو مقيّد بالعمر ويتطلب تسجيل الدخول عبر الكوكيز."
+                low.contains("timed out") || low.contains("network is unreachable") || low.contains("name or service not known") ->
+                    "تعذر الاتصال بالخادم — تحقق من اتصال الإنترنت ثم أعد المحاولة."
+                else -> raw.lineSequence().firstOrNull { it.isNotBlank() }?.take(160)
+                    ?: "حدث خطأ غير متوقع أثناء المعالجة"
+            }
+        }
+    }
+}

@@ -1,0 +1,91 @@
+package com.majra.app.data
+
+import java.net.URI
+
+/**
+ * Mirrors Majra's strict URL validation rules (backend/downloader.py:validate_url).
+ */
+object UrlValidator {
+    private val ALLOWED_DOMAINS = listOf(
+        "youtube.com",
+        "youtu.be",
+        "tiktok.com",
+        "instagram.com"
+    )
+
+    private val URL_REGEX = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+
+    fun extractFirstUrl(text: String): String? {
+        val trimmed = text.trim()
+        val direct = tryValidate(trimmed)
+        if (direct != null) return direct
+        return URL_REGEX.findAll(trimmed)
+            .map { it.value.trimEnd('.', ',', ')', ']', '،') }
+            .firstNotNullOfOrNull { tryValidate(it) }
+    }
+
+    fun tryValidate(url: String): String? {
+        return try {
+            validate(url)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    fun validate(raw: String): String {
+        val url = raw.trim()
+        if (url.isEmpty()) {
+            throw IllegalArgumentException("يرجى إدخال رابط فيديو من يوتيوب أو تيك توك أو إنستغرام")
+        }
+        val uri = try {
+            URI(url)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("أدخل رابط يوتيوب أو تيك توك أو إنستغرام صالحًا")
+        }
+
+        val scheme = uri.scheme?.lowercase() ?: ""
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: ""
+        val userInfo = uri.userInfo
+        val port = uri.port
+
+        val validScheme = scheme == "http" || scheme == "https"
+        val validUserInfo = userInfo.isNullOrEmpty()
+        val validPort = port == -1 || port == 80 || port == 443
+        val validHost = ALLOWED_DOMAINS.any { host == it || host.endsWith(".$it") }
+
+        if (!validScheme || !validUserInfo || !validPort || !validHost) {
+            throw IllegalArgumentException("أدخل رابط يوتيوب أو تيك توك أو إنستغرام صالحًا")
+        }
+        return url
+    }
+
+    fun detectPlatform(url: String): String {
+        val host = runCatching { URI(url).host?.lowercase() ?: "" }.getOrDefault("")
+        return when {
+            host.contains("tiktok") -> "TikTok"
+            host.contains("instagram") -> "Instagram"
+            else -> "YouTube"
+        }
+    }
+
+    /**
+     * Strip noisy share/tracking query params (especially Instagram evlk/igsh/igshid)
+     * while keeping essential video params (e.g. YouTube v=...).
+     */
+    fun cleanUrl(raw: String): String {
+        val url = raw.trim()
+        val uri = runCatching { URI(url) }.getOrNull() ?: return url
+        val host = uri.host?.lowercase() ?: return url
+        return when {
+            host.contains("instagram.com") -> {
+                val path = uri.path?.trimEnd('/') ?: return url
+                "https://www.instagram.com$path/"
+            }
+            host.contains("tiktok.com") && !host.contains("vm.tiktok.com") && !host.contains("vt.tiktok.com") -> {
+                val path = uri.path ?: return url
+                "https://${uri.host}$path"
+            }
+            else -> url
+        }
+    }
+}
